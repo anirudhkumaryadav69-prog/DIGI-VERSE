@@ -12,6 +12,7 @@ Security guarantees:
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import tempfile
@@ -27,6 +28,7 @@ import httpx
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import settings
+from app.core.logging import log_structured
 from app.services.s3_client import S3ClientError, S3ObjectNotFoundError, S3SigV4Client
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -820,11 +822,11 @@ class S3PrivateAssetStorageProvider(PrivateAssetStorageProvider):
             raise AssetStorageError("Unable to stream asset from private object storage.") from exc
 
     def delete(self, storage_key: str) -> None:
+        clean_key = validate_storage_key(storage_key)
         try:
-            clean_key = validate_storage_key(storage_key)
             self._s3.delete_object(key=clean_key)
-        except Exception:
-            pass
+        except S3ClientError as exc:
+            raise AssetStorageError("Unable to delete private asset from object storage.") from exc
 
     def exists(self, storage_key: str) -> bool:
         try:
@@ -892,3 +894,25 @@ def get_asset_storage(backend_override: Optional[str] = None) -> PrivateAssetSto
     if backend == "s3":
         return S3PrivateAssetStorageProvider()
     raise AssetStorageError(f"Unsupported private asset storage backend configured: '{backend}'.")
+
+
+def delete_asset_best_effort(
+    storage_key: Optional[str],
+    *,
+    backend_override: Optional[str] = None,
+) -> None:
+    """Attempt private asset cleanup without masking primary database exceptions."""
+    if not storage_key:
+        return
+    try:
+        get_asset_storage(backend_override).delete(storage_key)
+    except Exception as exc:  # noqa: BLE001
+        log_structured(
+            logging.WARNING,
+            "asset_storage.cleanup_failed",
+            category="storage",
+            details={
+                "object_leaf": storage_key.rsplit("/", 1)[-1][:128],
+                "error_type": exc.__class__.__name__,
+            },
+        )

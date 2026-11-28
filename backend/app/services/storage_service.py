@@ -8,6 +8,7 @@ Security guarantees:
 """
 import hashlib
 import io
+import logging
 import re
 import uuid
 from abc import ABC, abstractmethod
@@ -19,7 +20,12 @@ import httpx
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import settings
+from app.core.logging import log_structured
 from app.services.s3_client import STREAM_CHUNK_BYTES, S3ClientError, S3ObjectNotFoundError, S3SigV4Client
+
+
+class ImageStorageDeleteError(RuntimeError):
+    """Raised when public image deletion fails due to storage authorization, server, or network error."""
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -139,7 +145,7 @@ class ImageStorageProvider(ABC):
         """Validate and persist an uploaded image, returning its public URL path."""
 
     @abstractmethod
-    def delete_image(self, image_url: str) -> None:
+    def delete_image(self, image_url: str) -> bool:
         """Delete a managed image by its URL if it resides in managed storage."""
 
     @abstractmethod
@@ -189,19 +195,21 @@ class LocalImageStorageProvider(ImageStorageProvider):
         target.write_bytes(data)
         return f"/api/uploads/images/{safe_filename}"
 
-    def delete_image(self, image_url: str) -> None:
+    def delete_image(self, image_url: str) -> bool:
         prefix = "/api/uploads/images/"
         if not image_url or not image_url.startswith(prefix):
-            return
+            return False
         filename = image_url[len(prefix) :]
         if not SAFE_FILENAME_REGEX.match(filename):
-            return
+            return False
         target = (self.base_dir / filename).resolve()
         if target.parent == self.base_dir and target.is_file():
             try:
                 target.unlink()
+                return True
             except OSError:
-                pass
+                return False
+        return False
 
     def resolve_local_path(self, filename: str) -> Path:
         target = self._safe_target_path(filename)
@@ -312,14 +320,17 @@ class S3ImageStorageProvider(ImageStorageProvider):
             ) from exc
         return f"/api/uploads/images/{safe_filename}"
 
-    def delete_image(self, image_url: str) -> None:
+    def delete_image(self, image_url: str) -> bool:
         prefix = "/api/uploads/images/"
         if not image_url or not image_url.startswith(prefix):
-            return
+            return False
         filename = image_url[len(prefix) :]
         if not SAFE_FILENAME_REGEX.match(filename):
-            return
-        self._s3.delete_object(key=self._object_key(filename))
+            return False
+        try:
+            return self._s3.delete_object(key=self._object_key(filename))
+        except S3ClientError as exc:
+            raise ImageStorageDeleteError("Unable to delete public image from object storage.") from exc
 
     def resolve_local_path(self, filename: str) -> Path:
         raise HTTPException(
@@ -361,8 +372,8 @@ class DisabledImageStorageProvider(ImageStorageProvider):
             detail="Public image storage (R2/S3) is not configured in this environment.",
         )
 
-    def delete_image(self, image_url: str) -> None:
-        return None
+    def delete_image(self, image_url: str) -> bool:
+        return False
 
     def resolve_local_path(self, filename: str) -> Path:
         raise HTTPException(
@@ -396,3 +407,22 @@ def get_image_storage(backend_override: Optional[str] = None) -> ImageStoragePro
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Unsupported public image storage backend configured.",
     )
+
+
+def delete_image_best_effort(storage: ImageStorageProvider, image_url: Optional[str]) -> bool:
+    """Attempt public image deletion without masking primary DB exceptions or responses."""
+    if not image_url:
+        return False
+    try:
+        return bool(storage.delete_image(image_url))
+    except Exception as exc:  # noqa: BLE001
+        log_structured(
+            logging.WARNING,
+            "image_storage.cleanup_failed",
+            category="storage",
+            details={
+                "image_leaf": image_url.rsplit("/", 1)[-1][:128],
+                "error_type": exc.__class__.__name__,
+            },
+        )
+        return False

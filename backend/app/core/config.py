@@ -440,6 +440,15 @@ class Settings(BaseSettings):
                 and str(img_cfg["bucket"]) == (self.ASSET_STORAGE_BUCKET or "").strip()
             ):
                 issues.append("IMAGE_STORAGE_BUCKET must be separate from ASSET_STORAGE_BUCKET.")
+            if (
+                storage_backend == "s3"
+                and img_cfg["access_key"]
+                and (self.ASSET_STORAGE_ACCESS_KEY or "").strip()
+                and str(img_cfg["access_key"]) == (self.ASSET_STORAGE_ACCESS_KEY or "").strip()
+            ):
+                issues.append(
+                    "IMAGE_STORAGE_ACCESS_KEY must be separate from ASSET_STORAGE_ACCESS_KEY when both storage backends use 's3'."
+                )
         return issues
 
     def validate_production_readiness(self) -> list[str]:

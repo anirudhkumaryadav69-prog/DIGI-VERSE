@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
+import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import BinaryIO, Callable, Iterator, Optional
@@ -11,9 +14,22 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
+from app.core.logging import log_structured
+
 STREAM_CHUNK_BYTES = 64 * 1024
 UNSAFE_S3_KEY_RE = re.compile(r"(?:^/|\\|\.\.|[\x00-\x1f\x7f])")
 AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-[0-9]+$")
+DEFAULT_MAX_READ_ATTEMPTS = 3
+DEFAULT_RETRY_BASE_SECONDS = 0.25
+MAX_RETRY_BACKOFF_SECONDS = 2.0
+TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRYABLE_READ_ERRORS = (
+    httpx.ConnectTimeout,
+    httpx.ReadTimeout,
+    httpx.PoolTimeout,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+)
 
 
 class S3ClientError(RuntimeError):
@@ -76,6 +92,9 @@ class S3SigV4Client:
         timeout_seconds: int = 60,
         require_https: bool = False,
         transport: Optional[httpx.BaseTransport] = None,
+        max_read_attempts: int = DEFAULT_MAX_READ_ATTEMPTS,
+        retry_base_seconds: float = DEFAULT_RETRY_BASE_SECONDS,
+        max_retry_backoff_seconds: float = MAX_RETRY_BACKOFF_SECONDS,
     ) -> None:
         self.bucket = (bucket or "").strip()
         self.region = (region or "auto").strip() or "auto"
@@ -85,6 +104,16 @@ class S3SigV4Client:
         self.use_path_style = use_path_style
         self.timeout_seconds = timeout_seconds
         self._transport = transport
+        self.max_read_attempts = max(1, int(max_read_attempts))
+        self.retry_base_seconds = max(0.0, float(retry_base_seconds))
+        self.max_retry_backoff_seconds = max(0.0, float(max_retry_backoff_seconds))
+        connect_pool_timeout = min(10.0, float(self.timeout_seconds))
+        self.timeout = httpx.Timeout(
+            connect=connect_pool_timeout,
+            read=float(self.timeout_seconds),
+            write=float(self.timeout_seconds),
+            pool=connect_pool_timeout,
+        )
 
         if not self.bucket or not self.access_key or not self.secret_key:
             raise S3ClientError("S3-compatible object storage credentials are not completely configured.")
@@ -191,7 +220,22 @@ class S3SigV4Client:
         return url, outgoing_headers
 
     def _client(self) -> httpx.Client:
-        return httpx.Client(timeout=self.timeout_seconds, transport=self._transport)
+        return httpx.Client(timeout=self.timeout, transport=self._transport)
+
+    def _compute_retry_delay(self, attempt_index: int, retry_after_raw: Optional[str] = None) -> float:
+        if retry_after_raw:
+            try:
+                parsed = float(retry_after_raw.strip())
+                if parsed >= 0:
+                    return min(parsed, self.max_retry_backoff_seconds)
+            except ValueError:
+                pass
+        base = self.retry_base_seconds * (2**attempt_index)
+        jitter = (secrets.randbelow(100) / 1000.0) if self.retry_base_seconds > 0 else 0.0
+        return min(base + jitter, self.max_retry_backoff_seconds)
+
+    def _safe_object_leaf(self, key: str) -> str:
+        return (key or "").rsplit("/", 1)[-1][:128]
 
     def put_stream(
         self,
@@ -245,74 +289,196 @@ class S3SigV4Client:
         key: str,
         chunk_size: int = STREAM_CHUNK_BYTES,
     ) -> S3StreamResult:
-        url, headers = self.signed_headers(method="GET", key=key, payload_sha256="UNSIGNED-PAYLOAD")
-        client = self._client()
-        stream_ctx = None
-        entered = False
-        try:
-            stream_ctx = client.stream("GET", url, headers=headers)
-            resp = stream_ctx.__enter__()
-            entered = True
-            if resp.status_code == 404:
-                raise S3ObjectNotFoundError("Requested object was not found in object storage.")
-            if resp.status_code >= 400:
-                raise S3ClientError("Object storage retrieval failed.")
-
-            content_len_raw = resp.headers.get("content-length")
-            size_bytes = int(content_len_raw) if content_len_raw and content_len_raw.isdigit() else None
-            content_type = resp.headers.get("content-type")
-
-            def _cleanup() -> None:
-                try:
+        clean_key = validate_s3_object_key(key)
+        object_leaf = self._safe_object_leaf(clean_key)
+        for attempt in range(self.max_read_attempts):
+            url, headers = self.signed_headers(method="GET", key=clean_key, payload_sha256="UNSIGNED-PAYLOAD")
+            client = self._client()
+            stream_ctx = None
+            entered = False
+            try:
+                stream_ctx = client.stream("GET", url, headers=headers)
+                resp = stream_ctx.__enter__()
+                entered = True
+                if resp.status_code == 404:
+                    raise S3ObjectNotFoundError("Requested object was not found in object storage.")
+                if resp.status_code in TRANSIENT_HTTP_STATUSES and attempt + 1 < self.max_read_attempts:
+                    retry_after_raw = resp.headers.get("retry-after")
+                    status_code = resp.status_code
                     stream_ctx.__exit__(None, None, None)
-                finally:
+                    entered = False
                     client.close()
+                    delay = self._compute_retry_delay(attempt, retry_after_raw)
+                    log_structured(
+                        logging.WARNING,
+                        "storage.s3.read_retry",
+                        category="storage",
+                        details={
+                            "method": "GET",
+                            "status_code": status_code,
+                            "object_leaf": object_leaf,
+                            "attempt": attempt + 1,
+                            "max_attempts": self.max_read_attempts,
+                            "delay_seconds": round(delay, 3),
+                        },
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                if resp.status_code >= 400:
+                    raise S3ClientError("Object storage retrieval failed.")
 
-            return S3StreamResult(
-                chunk_iterator=resp.iter_bytes(chunk_size=chunk_size),
-                close_callback=_cleanup,
-                size_bytes=size_bytes,
-                content_type=content_type,
-            )
-        except S3ObjectNotFoundError:
-            if entered and stream_ctx is not None:
-                stream_ctx.__exit__(None, None, None)
-            client.close()
-            raise
-        except httpx.HTTPError as exc:
-            if entered and stream_ctx is not None:
-                stream_ctx.__exit__(None, None, None)
-            client.close()
-            raise S3ClientError("Unable to stream object from object storage.") from exc
-        except Exception:
-            if entered and stream_ctx is not None:
-                stream_ctx.__exit__(None, None, None)
-            client.close()
-            raise
+                content_len_raw = resp.headers.get("content-length")
+                size_bytes = int(content_len_raw) if content_len_raw and content_len_raw.isdigit() else None
+                content_type = resp.headers.get("content-type")
+
+                def _cleanup() -> None:
+                    try:
+                        stream_ctx.__exit__(None, None, None)
+                    finally:
+                        client.close()
+
+                return S3StreamResult(
+                    chunk_iterator=resp.iter_bytes(chunk_size=chunk_size),
+                    close_callback=_cleanup,
+                    size_bytes=size_bytes,
+                    content_type=content_type,
+                )
+            except S3ObjectNotFoundError:
+                if entered and stream_ctx is not None:
+                    stream_ctx.__exit__(None, None, None)
+                client.close()
+                raise
+            except RETRYABLE_READ_ERRORS as exc:
+                if entered and stream_ctx is not None:
+                    stream_ctx.__exit__(None, None, None)
+                client.close()
+                if attempt + 1 < self.max_read_attempts:
+                    delay = self._compute_retry_delay(attempt)
+                    log_structured(
+                        logging.WARNING,
+                        "storage.s3.read_retry",
+                        category="storage",
+                        details={
+                            "method": "GET",
+                            "error_type": exc.__class__.__name__,
+                            "object_leaf": object_leaf,
+                            "attempt": attempt + 1,
+                            "max_attempts": self.max_read_attempts,
+                            "delay_seconds": round(delay, 3),
+                        },
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise S3ClientError("Unable to stream object from object storage.") from exc
+            except httpx.HTTPError as exc:
+                if entered and stream_ctx is not None:
+                    stream_ctx.__exit__(None, None, None)
+                client.close()
+                raise S3ClientError("Unable to stream object from object storage.") from exc
+            except Exception:
+                if entered and stream_ctx is not None:
+                    stream_ctx.__exit__(None, None, None)
+                client.close()
+                raise
+        raise S3ClientError("Unable to stream object from object storage.")
 
     def head_object(self, *, key: str) -> Optional[S3PutResult]:
-        url, headers = self.signed_headers(method="HEAD", key=key, payload_sha256="UNSIGNED-PAYLOAD")
-        try:
-            with self._client() as client:
-                resp = client.head(url, headers=headers)
-            if resp.status_code == 404:
-                return None
-            if resp.status_code >= 400:
-                raise S3ClientError("Object storage metadata lookup failed.")
-            length_raw = resp.headers.get("content-length")
-            size = int(length_raw) if length_raw and length_raw.isdigit() else 0
-            return S3PutResult(
-                size_bytes=size,
-                content_type=resp.headers.get("content-type") or "application/octet-stream",
-                etag=(resp.headers.get("etag") or "").strip('"') or None,
-            )
-        except httpx.HTTPError as exc:
-            raise S3ClientError("Object storage metadata lookup failed.") from exc
+        clean_key = validate_s3_object_key(key)
+        object_leaf = self._safe_object_leaf(clean_key)
+        for attempt in range(self.max_read_attempts):
+            url, headers = self.signed_headers(method="HEAD", key=clean_key, payload_sha256="UNSIGNED-PAYLOAD")
+            try:
+                with self._client() as client:
+                    resp = client.head(url, headers=headers)
+                if resp.status_code == 404:
+                    return None
+                if resp.status_code in TRANSIENT_HTTP_STATUSES and attempt + 1 < self.max_read_attempts:
+                    delay = self._compute_retry_delay(attempt, resp.headers.get("retry-after"))
+                    log_structured(
+                        logging.WARNING,
+                        "storage.s3.read_retry",
+                        category="storage",
+                        details={
+                            "method": "HEAD",
+                            "status_code": resp.status_code,
+                            "object_leaf": object_leaf,
+                            "attempt": attempt + 1,
+                            "max_attempts": self.max_read_attempts,
+                            "delay_seconds": round(delay, 3),
+                        },
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                if resp.status_code >= 400:
+                    raise S3ClientError("Object storage metadata lookup failed.")
+                length_raw = resp.headers.get("content-length")
+                size = int(length_raw) if length_raw and length_raw.isdigit() else 0
+                return S3PutResult(
+                    size_bytes=size,
+                    content_type=resp.headers.get("content-type") or "application/octet-stream",
+                    etag=(resp.headers.get("etag") or "").strip('"') or None,
+                )
+            except RETRYABLE_READ_ERRORS as exc:
+                if attempt + 1 < self.max_read_attempts:
+                    delay = self._compute_retry_delay(attempt)
+                    log_structured(
+                        logging.WARNING,
+                        "storage.s3.read_retry",
+                        category="storage",
+                        details={
+                            "method": "HEAD",
+                            "error_type": exc.__class__.__name__,
+                            "object_leaf": object_leaf,
+                            "attempt": attempt + 1,
+                            "max_attempts": self.max_read_attempts,
+                            "delay_seconds": round(delay, 3),
+                        },
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise S3ClientError("Object storage metadata lookup failed.") from exc
+            except httpx.HTTPError as exc:
+                raise S3ClientError("Object storage metadata lookup failed.") from exc
+        raise S3ClientError("Object storage metadata lookup failed.")
 
-    def delete_object(self, *, key: str) -> None:
+    def delete_object(self, *, key: str) -> bool:
+        clean_key = validate_s3_object_key(key)
+        object_leaf = self._safe_object_leaf(clean_key)
+        url, headers = self.signed_headers(method="DELETE", key=clean_key, payload_sha256="UNSIGNED-PAYLOAD")
         try:
-            url, headers = self.signed_headers(method="DELETE", key=key, payload_sha256="UNSIGNED-PAYLOAD")
             with self._client() as client:
-                client.delete(url, headers=headers)
-        except Exception:
-            pass
+                resp = client.delete(url, headers=headers)
+        except httpx.HTTPError as exc:
+            log_structured(
+                logging.ERROR,
+                "storage.s3.delete_network_error",
+                category="storage",
+                details={
+                    "error_type": exc.__class__.__name__,
+                    "object_leaf": object_leaf,
+                },
+            )
+            raise S3ClientError("Object storage deletion request failed.") from exc
+
+        if resp.status_code in (200, 202, 204):
+            return True
+        if resp.status_code == 404:
+            log_structured(
+                logging.INFO,
+                "storage.s3.delete_not_found",
+                category="storage",
+                details={"status_code": resp.status_code, "object_leaf": object_leaf},
+            )
+            return False
+
+        log_structured(
+            logging.ERROR,
+            "storage.s3.delete_failed",
+            category="storage",
+            details={"status_code": resp.status_code, "object_leaf": object_leaf},
+        )
+        raise S3ClientError("Object storage deletion failed.")

@@ -1,14 +1,16 @@
 import json
+import logging
 import uuid
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.logging import log_structured
 from app.core.permissions import get_current_customer
 from app.core.rate_limit import get_client_ip, rate_limit_customer
 from app.models.customer import Customer
@@ -363,6 +365,39 @@ def customer_check_download_status(
     return get_download_record_status(db=db, customer=customer, download_id=download_id)
 
 
+def _mark_download_failed(db: Session, download_id: uuid.UUID, reason: str) -> None:
+    """Revert an interrupted stream from COMPLETED to FAILED so quota is not consumed."""
+    try:
+        db.rollback()
+        db.execute(
+            update(DownloadRecord)
+            .where(
+                DownloadRecord.id == download_id,
+                DownloadRecord.status == DownloadStatus.COMPLETED,
+            )
+            .values(status=DownloadStatus.FAILED)
+        )
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        log_structured(
+            logging.WARNING,
+            "download.quota_rollback_failed",
+            category="storage",
+            details={"download_id": str(download_id), "reason": reason, "error_type": exc.__class__.__name__},
+        )
+        return
+    log_structured(
+        logging.WARNING,
+        "download.stream_interrupted",
+        category="storage",
+        details={"download_id": str(download_id), "reason": reason},
+    )
+
+
 @router.get("/downloads/{download_id}/file")
 def customer_stream_signed_download(
     download_id: uuid.UUID,
@@ -491,8 +526,30 @@ def customer_stream_signed_download(
     if content_len is not None:
         headers["Content-Length"] = str(content_len)
 
+    download_record_id = record.id
+
+    def _tracked_stream():
+        completed_cleanly = False
+        failed_marked = False
+        try:
+            for chunk in handle.iter_chunks():
+                yield chunk
+            completed_cleanly = True
+        except GeneratorExit:
+            failed_marked = True
+            _mark_download_failed(db, download_record_id, reason="client_disconnect")
+            raise
+        except Exception as exc:
+            failed_marked = True
+            _mark_download_failed(db, download_record_id, reason=f"stream_error:{exc.__class__.__name__}")
+            raise
+        finally:
+            handle.close()
+            if not completed_cleanly and not failed_marked:
+                _mark_download_failed(db, download_record_id, reason="stream_aborted")
+
     return StreamingResponse(
-        handle.iter_chunks(),
+        _tracked_stream(),
         media_type=media_type,
         headers=headers,
     )

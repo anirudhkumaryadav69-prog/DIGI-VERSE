@@ -59,6 +59,10 @@ from app.services.catalog_service import (
     record_admin_audit,
     to_product_admin_response,
 )
+from app.services.storage_cleanup import (
+    schedule_post_commit_asset_delete,
+    schedule_post_commit_image_delete,
+)
 from app.services.storage_service import get_image_storage
 
 
@@ -144,6 +148,7 @@ def submit_seller_application(
         )
 
     if existing and existing.application_status == SellerApplicationStatus.REJECTED:
+        old_branding_urls = [existing.logo_url, existing.banner_url]
         existing.store_name = payload.store_name.strip()
         existing.store_slug = resolved_slug
         existing.seller_display_name = payload.seller_display_name.strip()
@@ -161,6 +166,11 @@ def submit_seller_application(
         existing.rejected_at = None
         db.flush()
         db.refresh(existing)
+        _cleanup_replaced_branding_images(
+            db,
+            old_urls=old_branding_urls,
+            retained_urls={existing.logo_url, existing.banner_url},
+        )
         return _to_seller_profile_response(existing)
 
     profile = SellerProfile(
@@ -195,11 +205,30 @@ def get_my_seller_application(db: Session, customer: Customer) -> SellerProfileR
     return _to_seller_profile_response(profile)
 
 
+def _cleanup_replaced_branding_images(
+    db: Session,
+    *,
+    old_urls: list[Optional[str]],
+    retained_urls: set[Optional[str]],
+) -> None:
+    """Defer deletion of replaced seller branding images until the owning commit succeeds."""
+    candidates = {
+        url
+        for url in old_urls
+        if url and url.startswith("/api/uploads/images/") and url not in retained_urls
+    }
+    if not candidates:
+        return
+    for url in candidates:
+        schedule_post_commit_image_delete(db, url, storage_getter=get_image_storage)
+
+
 def update_seller_store_profile(
     db: Session,
     seller: SellerProfile,
     payload: SellerProfileUpdateRequest,
 ) -> SellerProfileResponse:
+    old_urls: list[Optional[str]] = []
     if payload.store_name is not None:
         seller.store_name = payload.store_name.strip()
     if payload.seller_display_name is not None:
@@ -207,8 +236,10 @@ def update_seller_store_profile(
     if payload.store_description is not None:
         seller.store_description = payload.store_description
     if payload.logo_url is not None:
+        old_urls.append(seller.logo_url)
         seller.logo_url = payload.logo_url or None
     if payload.banner_url is not None:
+        old_urls.append(seller.banner_url)
         seller.banner_url = payload.banner_url or None
     if payload.contact_email is not None:
         seller.contact_email = payload.contact_email
@@ -224,6 +255,11 @@ def update_seller_store_profile(
         ]
     db.flush()
     db.refresh(seller)
+    _cleanup_replaced_branding_images(
+        db,
+        old_urls=old_urls,
+        retained_urls={seller.logo_url, seller.banner_url},
+    )
     return _to_seller_profile_response(seller)
 
 
@@ -484,7 +520,6 @@ def delete_seller_product(
             ),
         )
 
-    storage = get_image_storage()
     image_urls_to_clean = [img.image_url for img in (product.images or [])]
     if product.image_url:
         image_urls_to_clean.append(product.image_url)
@@ -495,12 +530,14 @@ def delete_seller_product(
     db.flush()
 
     for url in image_urls_to_clean:
-        storage.delete_image(url)
+        schedule_post_commit_image_delete(db, url, storage_getter=get_image_storage)
     if asset_key_to_clean:
-        try:
-            get_asset_storage(asset_backend_to_clean).delete(asset_key_to_clean)
-        except AssetStorageError:
-            pass
+        schedule_post_commit_asset_delete(
+            db,
+            asset_key_to_clean,
+            backend_override=asset_backend_to_clean,
+            storage_getter=get_asset_storage,
+        )
 
 
 # ===========================================================================

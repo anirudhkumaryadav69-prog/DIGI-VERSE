@@ -50,6 +50,7 @@ from app.services.catalog_service import (
     upload_product_asset,
     upload_product_image,
 )
+from app.services.storage_cleanup import schedule_rollback_image_delete
 from app.services.storage_service import get_image_storage
 
 router = APIRouter(prefix="/admin", tags=["Admin Catalog & Product Management"])
@@ -145,7 +146,14 @@ def admin_upload_standalone_image(
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Generic admin image upload endpoint (for category cover images or previews)."""
-    image_url = get_image_storage().save_image(file)
+    storage = get_image_storage()
+    image_url = storage.save_image(file)
+    schedule_rollback_image_delete(
+        db,
+        image_url,
+        storage=storage,
+        storage_getter=get_image_storage,
+    )
     record_admin_audit(
         db=db,
         admin=admin,

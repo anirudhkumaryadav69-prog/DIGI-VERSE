@@ -49,6 +49,14 @@ from app.services.asset_storage_service import (
     get_asset_storage,
     validate_and_spool_asset_upload,
 )
+from app.services.storage_cleanup import (
+    execute_immediate_rollback_asset,
+    execute_immediate_rollback_image,
+    schedule_post_commit_asset_delete,
+    schedule_post_commit_image_delete,
+    schedule_rollback_asset_delete,
+    schedule_rollback_image_delete,
+)
 from app.services.storage_service import get_image_storage
 
 
@@ -499,6 +507,7 @@ def update_admin_category(
         category.description = payload.description
         changed["description_updated"] = True
 
+    old_category_image_url = category.image_url
     if payload.image_url is not None:
         category.image_url = payload.image_url or None
         changed["image_url"] = category.image_url
@@ -517,6 +526,16 @@ def update_admin_category(
         ip_address=ip_address,
     )
     db.flush()
+    if (
+        payload.image_url is not None
+        and old_category_image_url
+        and old_category_image_url != category.image_url
+    ):
+        schedule_post_commit_image_delete(
+            db,
+            old_category_image_url,
+            storage_getter=get_image_storage,
+        )
     return get_admin_category(db, category.id)
 
 
@@ -961,7 +980,6 @@ def delete_admin_product(
             ),
         )
 
-    storage = get_image_storage()
     image_urls_to_clean = [img.image_url for img in (product.images or [])]
     if product.image_url:
         image_urls_to_clean.append(product.image_url)
@@ -983,12 +1001,14 @@ def delete_admin_product(
     db.flush()
 
     for url in image_urls_to_clean:
-        storage.delete_image(url)
+        schedule_post_commit_image_delete(db, url, storage_getter=get_image_storage)
     if asset_key_to_clean:
-        try:
-            get_asset_storage(asset_backend_to_clean).delete(asset_key_to_clean)
-        except AssetStorageError:
-            pass
+        schedule_post_commit_asset_delete(
+            db,
+            asset_key_to_clean,
+            backend_override=asset_backend_to_clean,
+            storage_getter=get_asset_storage,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1030,6 +1050,14 @@ def upload_product_asset(
                 detail="Digital asset storage service is temporarily unavailable.",
             ) from exc
 
+        schedule_rollback_asset_delete(
+            db,
+            stored_meta.storage_key,
+            backend_override=stored_meta.storage_backend,
+            storage=storage,
+            storage_getter=get_asset_storage,
+        )
+
         try:
             product.asset_storage_backend = stored_meta.storage_backend
             product.asset_storage_key = stored_meta.storage_key
@@ -1060,17 +1088,22 @@ def upload_product_asset(
             db.flush()
         except Exception:
             if stored_meta is not None:
-                try:
-                    storage.delete(stored_meta.storage_key)
-                except AssetStorageError:
-                    pass
+                execute_immediate_rollback_asset(
+                    db,
+                    stored_meta.storage_key,
+                    backend_override=stored_meta.storage_backend,
+                    storage=storage,
+                    storage_getter=get_asset_storage,
+                )
             raise
 
         if old_storage_key and old_storage_key != stored_meta.storage_key:
-            try:
-                get_asset_storage(old_storage_backend).delete(old_storage_key)
-            except AssetStorageError:
-                pass
+            schedule_post_commit_asset_delete(
+                db,
+                old_storage_key,
+                backend_override=old_storage_backend,
+                storage_getter=get_asset_storage,
+            )
 
         return to_product_admin_response(product)
     finally:
@@ -1140,10 +1173,12 @@ def delete_product_asset(
         )
     db.flush()
 
-    try:
-        get_asset_storage(old_storage_backend).delete(old_storage_key)
-    except AssetStorageError:
-        pass
+    schedule_post_commit_asset_delete(
+        db,
+        old_storage_key,
+        backend_override=old_storage_backend,
+        storage_getter=get_asset_storage,
+    )
 
     return to_product_admin_response(product)
 
@@ -1178,46 +1213,61 @@ def upload_product_image(
     product = _load_product_with_relations(db, product_id, required_seller_id=required_seller_id)
     storage = get_image_storage()
     image_url = storage.save_image(file)
-
-    existing_orders = [img.display_order for img in (product.images or [])]
-    if display_order is None:
-        resolved_order = (max(existing_orders) + 1) if existing_orders else 0
-    else:
-        resolved_order = max(0, display_order)
-        if resolved_order in existing_orders:
-            resolved_order = max(existing_orders) + 1
-
-    should_be_primary = is_primary or not product.images
-    if should_be_primary:
-        for img in product.images or []:
-            img.is_primary = False
-        product.image_url = image_url
-
-    new_img = ProductImage(
-        product_id=product.id,
-        image_url=image_url,
-        display_order=resolved_order,
-        is_primary=should_be_primary,
+    schedule_rollback_image_delete(
+        db,
+        image_url,
+        storage=storage,
+        storage_getter=get_image_storage,
     )
-    db.add(new_img)
-    db.flush()
 
-    if admin is not None:
-        record_admin_audit(
-            db=db,
-            admin=admin,
-            action="product.image_uploaded",
-            entity_type="product_image",
-            entity_id=new_img.id,
-            details={
-                "product_id": str(product.id),
-                "image_url": image_url,
-                "display_order": resolved_order,
-                "is_primary": should_be_primary,
-            },
-            ip_address=ip_address,
+    try:
+        existing_orders = [img.display_order for img in (product.images or [])]
+        if display_order is None:
+            resolved_order = (max(existing_orders) + 1) if existing_orders else 0
+        else:
+            resolved_order = max(0, display_order)
+            if resolved_order in existing_orders:
+                resolved_order = max(existing_orders) + 1
+
+        should_be_primary = is_primary or not product.images
+        if should_be_primary:
+            for img in product.images or []:
+                img.is_primary = False
+            product.image_url = image_url
+
+        new_img = ProductImage(
+            product_id=product.id,
+            image_url=image_url,
+            display_order=resolved_order,
+            is_primary=should_be_primary,
         )
-    db.flush()
+        db.add(new_img)
+        db.flush()
+
+        if admin is not None:
+            record_admin_audit(
+                db=db,
+                admin=admin,
+                action="product.image_uploaded",
+                entity_type="product_image",
+                entity_id=new_img.id,
+                details={
+                    "product_id": str(product.id),
+                    "image_url": image_url,
+                    "display_order": resolved_order,
+                    "is_primary": should_be_primary,
+                },
+                ip_address=ip_address,
+            )
+        db.flush()
+    except Exception:
+        execute_immediate_rollback_image(
+            db,
+            image_url,
+            storage=storage,
+            storage_getter=get_image_storage,
+        )
+        raise
     return ProductImageResponse.model_validate(new_img)
 
 
@@ -1300,23 +1350,44 @@ def replace_product_image(
 
     storage = get_image_storage()
     new_url = storage.save_image(file)
+    schedule_rollback_image_delete(
+        db,
+        new_url,
+        storage=storage,
+        storage_getter=get_image_storage,
+    )
     old_url = target.image_url
-    target.image_url = new_url
-    if target.is_primary or product.image_url == old_url:
-        product.image_url = new_url
+    try:
+        target.image_url = new_url
+        if target.is_primary or product.image_url == old_url:
+            product.image_url = new_url
 
-    if admin is not None:
-        record_admin_audit(
-            db=db,
-            admin=admin,
-            action="product.image_replaced",
-            entity_type="product_image",
-            entity_id=target.id,
-            details={"product_id": str(product.id), "image_url": new_url},
-            ip_address=ip_address,
+        if admin is not None:
+            record_admin_audit(
+                db=db,
+                admin=admin,
+                action="product.image_replaced",
+                entity_type="product_image",
+                entity_id=target.id,
+                details={"product_id": str(product.id), "image_url": new_url},
+                ip_address=ip_address,
+            )
+        db.flush()
+    except Exception:
+        execute_immediate_rollback_image(
+            db,
+            new_url,
+            storage=storage,
+            storage_getter=get_image_storage,
         )
-    db.flush()
-    storage.delete_image(old_url)
+        raise
+    if old_url and old_url != new_url:
+        schedule_post_commit_image_delete(
+            db,
+            old_url,
+            storage=storage,
+            storage_getter=get_image_storage,
+        )
     return ProductImageResponse.model_validate(target)
 
 
@@ -1359,7 +1430,11 @@ def delete_product_image(
             ip_address=ip_address,
         )
     db.flush()
-    get_image_storage().delete_image(old_url)
+    schedule_post_commit_image_delete(
+        db,
+        old_url,
+        storage_getter=get_image_storage,
+    )
 
 
 # ---------------------------------------------------------------------------

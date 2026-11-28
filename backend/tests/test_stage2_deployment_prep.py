@@ -726,3 +726,64 @@ def test_render_blueprint_and_documented_vercel_cache_headers():
     rewrites = doc_vercel["rewrites"]
     assert rewrites[0]["source"] == "/api/:path*"
     assert rewrites[1]["source"] == "/((?!api(?:/|$)).*)"
+
+
+def test_r2_credential_separation_rejects_identical_explicit_access_keys():
+    # 1. Distinct explicit access keys & buckets succeed cleanly
+    s_distinct = _make_settings(
+        **_minimal_prod_kwargs(
+            ASSET_STORAGE_BACKEND="s3",
+            ASSET_STORAGE_BUCKET="priv-bkt",
+            ASSET_STORAGE_REGION="auto",
+            ASSET_STORAGE_ENDPOINT_URL="https://acct.r2.cloudflarestorage.com",
+            ASSET_STORAGE_ACCESS_KEY="priv_access_key_unique_123",
+            ASSET_STORAGE_SECRET_KEY="priv_secret_key_unique_123",
+            IMAGE_STORAGE_BACKEND="s3",
+            IMAGE_STORAGE_BUCKET="pub-bkt",
+            IMAGE_STORAGE_REGION="auto",
+            IMAGE_STORAGE_ENDPOINT_URL="https://acct.r2.cloudflarestorage.com",
+            IMAGE_STORAGE_ACCESS_KEY="pub_access_key_unique_456",
+            IMAGE_STORAGE_SECRET_KEY="pub_secret_key_unique_456",
+        )
+    )
+    assert s_distinct.validate_production_readiness() == []
+
+    # 2. Identical explicit access keys rejected cleanly without revealing credential values
+    shared_ak = "shared_r2_access_key_secret_999"
+    s_shared_ak = _make_settings(
+        **_minimal_prod_kwargs(
+            ASSET_STORAGE_BACKEND="s3",
+            ASSET_STORAGE_BUCKET="priv-bkt",
+            ASSET_STORAGE_REGION="auto",
+            ASSET_STORAGE_ENDPOINT_URL="https://acct.r2.cloudflarestorage.com",
+            ASSET_STORAGE_ACCESS_KEY=shared_ak,
+            ASSET_STORAGE_SECRET_KEY="priv_secret_key_unique_123",
+            IMAGE_STORAGE_BACKEND="s3",
+            IMAGE_STORAGE_BUCKET="pub-bkt",
+            IMAGE_STORAGE_REGION="auto",
+            IMAGE_STORAGE_ENDPOINT_URL="https://acct.r2.cloudflarestorage.com",
+            IMAGE_STORAGE_ACCESS_KEY=shared_ak,
+            IMAGE_STORAGE_SECRET_KEY="pub_secret_key_unique_456",
+        )
+    )
+    issues = s_shared_ak.validate_production_readiness()
+    assert any(
+        "IMAGE_STORAGE_ACCESS_KEY" in issue and "ASSET_STORAGE_ACCESS_KEY" in issue
+        for issue in issues
+    )
+    assert all(shared_ak not in issue for issue in issues)
+
+    # 3. Disabled providers remain valid without storage credentials
+    s_disabled = _make_settings(
+        **_minimal_prod_kwargs(
+            ASSET_STORAGE_BACKEND="disabled",
+            ASSET_STORAGE_ACCESS_KEY=shared_ak,
+            IMAGE_STORAGE_BACKEND="s3",
+            IMAGE_STORAGE_BUCKET="pub-bkt",
+            IMAGE_STORAGE_REGION="auto",
+            IMAGE_STORAGE_ENDPOINT_URL="https://acct.r2.cloudflarestorage.com",
+            IMAGE_STORAGE_ACCESS_KEY=shared_ak,
+            IMAGE_STORAGE_SECRET_KEY="pub_secret_key_unique_456",
+        )
+    )
+    assert s_disabled.validate_production_readiness() == []
