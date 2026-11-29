@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
   ArrowRight,
   ArrowUpRight,
+  FolderTree,
   Lock,
+  MapPin,
+  Package,
+  PackageSearch,
   PlayCircle,
   ShieldCheck,
   Sparkles,
+  Store,
   Zap,
 } from 'lucide-react';
 import StorefrontHeader from '../../components/common/StorefrontHeader';
@@ -15,10 +20,19 @@ import StorefrontFooter from '../../components/common/StorefrontFooter';
 import ProductCard from '../../components/products/ProductCard';
 import CategoryCard from '../../components/products/CategoryCard';
 import {
+  StorefrontAvatarLogo,
+  StorefrontBannerVisual,
+} from '../../components/products/StorefrontVisual';
+import {
+  Badge,
+  EmptyState,
+  ErrorAlert,
+  ProductCardSkeleton,
   SectionHeading,
   ToastBanner,
   useDocumentMeta,
 } from '../../components/common/StorefrontDesignSystem';
+import { resolveStorefrontTheme } from '../../utils/categoryTheme';
 import { checkBackendHealth, commerceApi, publicCatalogApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -36,10 +50,13 @@ const HomePage = () => {
   const [banners, setBanners] = useState([]);
   const [videos, setVideos] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [stores, setStores] = useState([]);
   const [bestSellers, setBestSellers] = useState([]);
   const [recentProducts, setRecentProducts] = useState([]);
   const [discountedProducts, setDiscountedProducts] = useState([]);
   const [storeSettings, setStoreSettings] = useState({});
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
   const [toast, setToast] = useState({ type: '', message: '' });
 
   useDocumentMeta({
@@ -49,7 +66,10 @@ const HomePage = () => {
     canonicalPath: '/',
   });
 
-  useEffect(() => {
+  const loadHomepageData = useCallback(async () => {
+    setCatalogLoading(true);
+    setCatalogError('');
+
     checkBackendHealth()
       .then((data) =>
         setHealthStatus(isPlainObject(data) && data.status === 'healthy' ? 'online' : 'degraded')
@@ -71,26 +91,34 @@ const HomePage = () => {
       .then((data) => setStoreSettings(asPlainObject(data)))
       .catch(() => setStoreSettings({}));
 
-    publicCatalogApi
-      .listCategories({ page: 1, page_size: 8 })
-      .then((res) => setCategories(asPaginatedItems(res)))
-      .catch(() => setCategories([]));
+    const [catRes, storeRes, bestRes, recentRes, saleRes] = await Promise.allSettled([
+      publicCatalogApi.listCategories({ page: 1, page_size: 8 }),
+      publicCatalogApi.listStores({ page: 1, page_size: 4 }),
+      publicCatalogApi.listProducts({ page: 1, page_size: 4, sort_by: 'popularity' }),
+      publicCatalogApi.listProducts({ page: 1, page_size: 8, sort_by: 'newest' }),
+      publicCatalogApi.listProducts({ page: 1, page_size: 4, on_sale: true }),
+    ]);
 
-    publicCatalogApi
-      .listProducts({ page: 1, page_size: 4, sort_by: 'popularity' })
-      .then((res) => setBestSellers(asPaginatedItems(res)))
-      .catch(() => setBestSellers([]));
+    setCategories(catRes.status === 'fulfilled' ? asPaginatedItems(catRes.value) : []);
+    setStores(storeRes.status === 'fulfilled' ? asPaginatedItems(storeRes.value) : []);
+    setBestSellers(bestRes.status === 'fulfilled' ? asPaginatedItems(bestRes.value) : []);
+    setRecentProducts(recentRes.status === 'fulfilled' ? asPaginatedItems(recentRes.value) : []);
+    setDiscountedProducts(saleRes.status === 'fulfilled' ? asPaginatedItems(saleRes.value) : []);
 
-    publicCatalogApi
-      .listProducts({ page: 1, page_size: 8, sort_by: 'newest' })
-      .then((res) => setRecentProducts(asPaginatedItems(res)))
-      .catch(() => setRecentProducts([]));
+    if (
+      catRes.status === 'rejected' &&
+      recentRes.status === 'rejected' &&
+      storeRes.status === 'rejected'
+    ) {
+      setCatalogError('Unable to reach the marketplace catalog right now. Please try again.');
+    }
 
-    publicCatalogApi
-      .listProducts({ page: 1, page_size: 4, on_sale: true })
-      .then((res) => setDiscountedProducts(asPaginatedItems(res)))
-      .catch(() => setDiscountedProducts([]));
+    setCatalogLoading(false);
   }, []);
+
+  useEffect(() => {
+    loadHomepageData();
+  }, [loadHomepageData]);
 
   const handleAddToCart = async (e, prod) => {
     e.preventDefault();
@@ -134,6 +162,7 @@ const HomePage = () => {
   const safeBanners = asArray(banners);
   const safeVideos = asArray(videos);
   const safeCategories = asArray(categories);
+  const safeStores = asArray(stores);
   const safeBestSellers = asArray(bestSellers);
   const safeRecentProducts = asArray(recentProducts);
   const safeDiscountedProducts = asArray(discountedProducts);
@@ -296,30 +325,133 @@ const HomePage = () => {
           </section>
         )}
 
+        {catalogError && (
+          <ErrorAlert message={catalogError} onRetry={loadHomepageData} />
+        )}
+
         {/* 3. Featured Categories */}
-        {safeCategories.length > 0 && (
-          <section>
-            <SectionHeading
-              eyebrow="Taxonomy"
-              title="Featured Categories"
-              subtitle="Browse curated collections organized by discipline and format."
-              action={
-                <Link
-                  to="/categories"
-                  className="text-xs font-semibold text-[#60A5FA] hover:text-[#93C5FD] inline-flex items-center gap-1 transition"
-                >
-                  <span>View All Categories</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </Link>
-              }
+        <section>
+          <SectionHeading
+            eyebrow="Taxonomy"
+            title="Featured Categories"
+            subtitle="Browse curated collections organized by discipline and format."
+            action={
+              <Link
+                to="/categories"
+                className="text-xs font-semibold text-[#60A5FA] hover:text-[#93C5FD] inline-flex items-center gap-1 transition"
+              >
+                <span>View All Categories</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+            }
+          />
+          {catalogLoading ? (
+            <ProductCardSkeleton
+              count={4}
+              gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch"
             />
+          ) : safeCategories.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
               {safeCategories.map((cat) => (
                 <CategoryCard key={cat.id} category={cat} />
               ))}
             </div>
-          </section>
-        )}
+          ) : !catalogError ? (
+            <EmptyState
+              icon={FolderTree}
+              title="No active categories published yet"
+              description="Product categories will appear here once active collections are published."
+              action={
+                <Link
+                  to="/categories"
+                  className="dv-btn-secondary px-4 py-2 text-xs font-semibold inline-block"
+                >
+                  Open Categories Directory
+                </Link>
+              }
+            />
+          ) : null}
+        </section>
+
+        {/* 3B. Verified Creator Storefronts */}
+        <section>
+          <SectionHeading
+            eyebrow="Verified Sellers"
+            title="Creator Storefronts"
+            subtitle="Discover independent studios and verified digital creators selling on DIGI-VERSE."
+            action={
+              <Link
+                to="/stores"
+                className="text-xs font-semibold text-[#60A5FA] hover:text-[#93C5FD] inline-flex items-center gap-1 transition"
+              >
+                <span>Explore All Stores</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+            }
+          />
+          {catalogLoading ? (
+            <ProductCardSkeleton
+              count={4}
+              gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch"
+            />
+          ) : safeStores.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
+              {safeStores.map((store) => {
+                const theme = resolveStorefrontTheme(store);
+                return (
+                  <Link
+                    key={store.id}
+                    to={`/store/${store.store_slug}`}
+                    className="group dv-card-interactive overflow-hidden flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="h-24 border-b border-[#E5E7EB] relative overflow-hidden">
+                        <StorefrontBannerVisual store={store} theme={theme} />
+                      </div>
+                      <div className="p-5 pt-0 relative z-10">
+                        <div className="flex items-start justify-between gap-2 mb-3">
+                          <div className="-mt-7 shrink-0">
+                            <StorefrontAvatarLogo store={store} theme={theme} />
+                          </div>
+                          <Badge variant="accent" className="mt-2.5 min-w-0 max-w-full">
+                            <span className="truncate">{store.business_type}</span>
+                          </Badge>
+                        </div>
+                        <h3 className="text-base font-bold text-[#F1F5F9] group-hover:text-[#60A5FA] transition">
+                          {store.store_name}
+                        </h3>
+                        <p className="text-xs text-[#94A3B8] mt-0.5">by {store.seller_display_name}</p>
+                      </div>
+                    </div>
+                    <div className="px-5 py-3 border-t border-[#E5E7EB] bg-[#18243A] flex items-center justify-between text-xs text-[#94A3B8]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Package className="w-3.5 h-3.5 text-[#60A5FA]" aria-hidden="true" />
+                        <strong className="text-[#F1F5F9]">{store.published_product_count}</strong> products
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#60A5FA] font-semibold">
+                        <MapPin className="w-3 h-3" aria-hidden="true" /> {store.country}
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          ) : !catalogError ? (
+            <EmptyState
+              icon={Store}
+              title="No creator storefronts published yet"
+              description="Approved independent seller storefronts will appear here once available."
+              action={
+                <Link
+                  to="/stores"
+                  className="dv-btn-secondary px-4 py-2 text-xs font-semibold inline-block"
+                >
+                  View Stores Directory
+                </Link>
+              }
+            />
+          ) : null}
+        </section>
 
         {/* 4. Promotional Offers & Active Discounts (Secondary Dark Navy Band) */}
         {safeDiscountedProducts.length > 0 && (
@@ -382,22 +514,27 @@ const HomePage = () => {
         )}
 
         {/* 6. Recently Added Products */}
-        {safeRecentProducts.length > 0 && (
-          <section>
-            <SectionHeading
-              eyebrow="Latest Releases"
-              title="Recently Added Products"
-              subtitle="Fresh additions to the DIGI-VERSE digital product catalog."
-              action={
-                <Link
-                  to="/products?sort_by=newest"
-                  className="text-xs font-semibold text-[#60A5FA] hover:text-[#93C5FD] inline-flex items-center gap-1 transition"
-                >
-                  <span>Browse Full Catalog</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </Link>
-              }
+        <section>
+          <SectionHeading
+            eyebrow="Latest Releases"
+            title="Recently Added Products"
+            subtitle="Fresh additions to the DIGI-VERSE digital product catalog."
+            action={
+              <Link
+                to="/products?sort_by=newest"
+                className="text-xs font-semibold text-[#60A5FA] hover:text-[#93C5FD] inline-flex items-center gap-1 transition"
+              >
+                <span>Browse Full Catalog</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+            }
+          />
+          {catalogLoading ? (
+            <ProductCardSkeleton
+              count={4}
+              gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch"
             />
+          ) : safeRecentProducts.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
               {safeRecentProducts.map((prod) => (
                 <ProductCard
@@ -408,8 +545,30 @@ const HomePage = () => {
                 />
               ))}
             </div>
-          </section>
-        )}
+          ) : !catalogError ? (
+            <EmptyState
+              icon={PackageSearch}
+              title="No published products in the catalog yet"
+              description="Published digital assets and creator templates will appear here once added."
+              action={
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <Link
+                    to="/products"
+                    className="dv-btn-primary px-5 py-2.5 text-xs font-semibold inline-block"
+                  >
+                    Open Product Catalog
+                  </Link>
+                  <Link
+                    to="/seller/apply"
+                    className="dv-btn-secondary px-5 py-2.5 text-xs font-semibold inline-block"
+                  >
+                    Become a Creator
+                  </Link>
+                </div>
+              }
+            />
+          ) : null}
+        </section>
 
         {/* 7. Advertisement Video Section */}
         {safeVideos.length > 0 && (

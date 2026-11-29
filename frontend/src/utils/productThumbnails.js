@@ -1,3 +1,5 @@
+import { resolveApiAssetUrl } from './assetUrl.js';
+
 const esc = (value) =>
   String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -982,7 +984,7 @@ function renderDetailSpecSlide(product, slideIndex) {
   const fontMono = "'Consolas', 'Courier New', monospace";
   const name = esc(truncate(product?.name || product?.product_name || 'Digital Product', 38));
   const typeLabel = esc(product?.product_type || 'Digital Asset');
-  const meta = product?.product_metadata || {};
+  const meta = product?.metadata || product?.product_metadata || {};
   const format = esc(meta.format || 'VERIFIED');
   const fileSize = esc(meta.file_size || 'Instant Download');
 
@@ -1043,7 +1045,8 @@ function renderDetailSpecSlide(product, slideIndex) {
 export const isDemoCatalogProduct = (product) => {
   if (!product) return false;
   const slug = String(product.slug || product.product_slug || '').toLowerCase();
-  return Boolean(product.product_metadata?.demo_seed) || slug.startsWith('demo-');
+  const meta = product.metadata || product.product_metadata || {};
+  return Boolean(meta.demo_seed) || slug.startsWith('demo-');
 };
 
 export const buildProductThumbnailDataUri = (product, slideIndex = 0) => {
@@ -1055,21 +1058,52 @@ export const buildProductThumbnailDataUri = (product, slideIndex = 0) => {
 };
 
 export const resolveProductThumbnailUrl = (product, rawImageUrl, slideIndex = 0) => {
-  if (isDemoCatalogProduct(product) || !rawImageUrl) {
-    return buildProductThumbnailDataUri(product, slideIndex);
+  const cleaned = typeof rawImageUrl === 'string' ? rawImageUrl.trim() : '';
+  if (cleaned) {
+    return resolveApiAssetUrl(cleaned);
   }
-  return rawImageUrl;
+  return buildProductThumbnailDataUri(product, slideIndex);
 };
 
 export const resolveProductGalleryImages = (product) => {
   if (!product) return [];
   const rawImages = Array.isArray(product.images) ? product.images : [];
-  if (isDemoCatalogProduct(product) || rawImages.length === 0) {
-    const count = Math.max(3, rawImages.length);
-    return Array.from({ length: count }, (_, idx) => ({
-      id: rawImages[idx]?.id ?? `visual-slide-${idx}`,
-      image_url: buildProductThumbnailDataUri(product, idx),
+  const validImages = rawImages
+    .filter((img) => img && typeof img.image_url === 'string' && img.image_url.trim())
+    .slice()
+    .sort((a, b) => Number(a.display_order ?? 0) - Number(b.display_order ?? 0))
+    .map((img, idx) => ({
+      ...img,
+      id: img.id ?? `product-image-${idx}`,
+      image_url: resolveApiAssetUrl(img.image_url.trim()),
     }));
+
+  if (validImages.length > 0) {
+    const primaryUrl =
+      typeof product.image_url === 'string' && product.image_url.trim()
+        ? resolveApiAssetUrl(product.image_url.trim())
+        : '';
+    if (primaryUrl && !validImages.some((img) => img.image_url === primaryUrl)) {
+      return [
+        { id: 'product-primary-cover', image_url: primaryUrl, is_primary: true },
+        ...validImages,
+      ];
+    }
+    return validImages;
   }
-  return rawImages;
+
+  if (typeof product.image_url === 'string' && product.image_url.trim()) {
+    return [
+      {
+        id: 'product-primary-cover',
+        image_url: resolveApiAssetUrl(product.image_url.trim()),
+        is_primary: true,
+      },
+    ];
+  }
+
+  return Array.from({ length: 3 }, (_, idx) => ({
+    id: `visual-slide-${idx}`,
+    image_url: buildProductThumbnailDataUri(product, idx),
+  }));
 };

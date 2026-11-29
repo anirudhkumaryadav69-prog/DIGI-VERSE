@@ -23,7 +23,10 @@ import {
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import { resolveProductThumbnailUrl } from '../../utils/productThumbnails';
+import {
+  buildProductThumbnailDataUri,
+  resolveProductThumbnailUrl,
+} from '../../utils/productThumbnails';
 
 const CartPage = () => {
   const navigate = useNavigate();
@@ -196,6 +199,19 @@ const CartPage = () => {
                       )}
                       alt={item.product_name}
                       loading="lazy"
+                      onError={(e) => {
+                        if (!e.currentTarget.dataset.fallbackApplied) {
+                          e.currentTarget.dataset.fallbackApplied = '1';
+                          e.currentTarget.src = buildProductThumbnailDataUri(
+                            {
+                              slug: item.product_slug,
+                              name: item.product_name,
+                              category: { name: item.category_name },
+                            },
+                            0
+                          );
+                        }
+                      }}
                       className="w-full h-full object-cover"
                     />
                   </Link>

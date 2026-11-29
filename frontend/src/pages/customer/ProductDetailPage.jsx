@@ -27,8 +27,10 @@ import {
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi, publicCatalogApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { resolveApiAssetUrl } from '../../utils/assetUrl';
 import { getCategoryTheme } from '../../utils/categoryTheme';
 import {
+  buildProductThumbnailDataUri,
   resolveProductGalleryImages,
   resolveProductThumbnailUrl,
 } from '../../utils/productThumbnails';
@@ -41,6 +43,8 @@ const ProductDetailPage = () => {
   const [product, setProduct] = useState(null);
   const [relatedProducts, setRelatedProducts] = useState([]);
   const [activeImage, setActiveImage] = useState('');
+  const [failedImageUrls, setFailedImageUrls] = useState({});
+  const [sellerLogoFailed, setSellerLogoFailed] = useState(false);
   const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -58,6 +62,8 @@ const ProductDetailPage = () => {
     setLoading(true);
     setError('');
     setRelatedProducts([]);
+    setFailedImageUrls({});
+    setSellerLogoFailed(false);
     publicCatalogApi
       .getProductBySlug(slug)
       .then((p) => {
@@ -143,6 +149,17 @@ const ProductDetailPage = () => {
   const categoryTheme = getCategoryTheme(product?.category?.slug || product?.category?.name);
   const CategoryBadgeIcon = categoryTheme.badgeIcon || Tag;
   const galleryImages = resolveProductGalleryImages(product);
+  const resolvedSellerLogo = resolveApiAssetUrl(product?.seller?.logo_url);
+  const activeSlideIndex = Math.max(
+    0,
+    galleryImages.findIndex((img) => img.image_url === activeImage)
+  );
+  const displayedActiveImage =
+    activeImage && !failedImageUrls[activeImage]
+      ? activeImage
+      : product
+        ? buildProductThumbnailDataUri(product, activeSlideIndex)
+        : '';
 
   return (
     <StorefrontLayout>
@@ -224,13 +241,22 @@ const ProductDetailPage = () => {
             'This digital product is currently inactive, unavailable, or no longer in our catalog.'
           }
           action={
-            <Link
-              to="/products"
-              className="dv-btn-primary inline-flex items-center gap-1.5 text-[13px] font-semibold px-5 py-2.5"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Browse active products</span>
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={loadProduct}
+                className="dv-btn-secondary inline-flex items-center gap-1.5 text-[13px] font-semibold px-5 py-2.5"
+              >
+                Retry
+              </button>
+              <Link
+                to="/products"
+                className="dv-btn-primary inline-flex items-center gap-1.5 text-[13px] font-semibold px-5 py-2.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Browse active products</span>
+              </Link>
+            </div>
           }
         />
       ) : (
@@ -239,12 +265,17 @@ const ProductDetailPage = () => {
             {/* Gallery Column */}
             <div className="lg:col-span-7 space-y-4">
               <div className="aspect-16/10 bg-[#18243A] border border-[#E5E7EB] rounded-2xl overflow-hidden flex items-center justify-center shadow-xs">
-                {activeImage ? (
+                {displayedActiveImage ? (
                   <img
-                    src={activeImage}
+                    src={displayedActiveImage}
                     alt={product.name}
                     width="960"
                     height="600"
+                    onError={() => {
+                      if (activeImage && !failedImageUrls[activeImage]) {
+                        setFailedImageUrls((prev) => ({ ...prev, [activeImage]: true }));
+                      }
+                    }}
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -260,26 +291,37 @@ const ProductDetailPage = () => {
                   aria-label="Product image thumbnails"
                   className="flex items-center gap-3 overflow-x-auto pb-2"
                 >
-                  {galleryImages.map((img, index) => (
-                    <button
-                      key={img.id}
-                      type="button"
-                      onClick={() => setActiveImage(img.image_url)}
-                      aria-label={`View image ${index + 1}`}
-                      className={`w-24 h-16 rounded-xl border overflow-hidden shrink-0 transition ${
-                        activeImage === img.image_url
-                          ? 'border-[#2563EB] ring-2 ring-[#EAF4FC]'
-                          : 'border-[#E5E7EB] opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <img
-                        src={img.image_url}
-                        alt={`${product.name} preview ${index + 1}`}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                  ))}
+                  {galleryImages.map((img, index) => {
+                    const thumbSrc =
+                      img.image_url && !failedImageUrls[img.image_url]
+                        ? img.image_url
+                        : buildProductThumbnailDataUri(product, index);
+                    return (
+                      <button
+                        key={img.id}
+                        type="button"
+                        onClick={() => setActiveImage(img.image_url)}
+                        aria-label={`View image ${index + 1}`}
+                        className={`w-24 h-16 rounded-xl border overflow-hidden shrink-0 transition ${
+                          activeImage === img.image_url
+                            ? 'border-[#2563EB] ring-2 ring-[#EAF4FC]'
+                            : 'border-[#E5E7EB] opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={thumbSrc}
+                          alt={`${product.name} preview ${index + 1}`}
+                          loading="lazy"
+                          onError={() => {
+                            if (img.image_url && !failedImageUrls[img.image_url]) {
+                              setFailedImageUrls((prev) => ({ ...prev, [img.image_url]: true }));
+                            }
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -356,10 +398,11 @@ const ProductDetailPage = () => {
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#111C30] border border-[#E5E7EB]">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-[#18243A] border border-[#E5E7EB] text-[#60A5FA] flex items-center justify-center shrink-0 overflow-hidden">
-                    {product.seller?.logo_url ? (
+                    {resolvedSellerLogo && !sellerLogoFailed ? (
                       <img
-                        src={product.seller.logo_url}
+                        src={resolvedSellerLogo}
                         alt={product.seller.store_name}
+                        onError={() => setSellerLogoFailed(true)}
                         className="w-full h-full object-cover"
                       />
                     ) : (

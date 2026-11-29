@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Store } from 'lucide-react';
+import { resolveApiAssetUrl } from '../../utils/assetUrl';
 
 /**
  * Clean, domain-specific SVG architectural illustration for storefront card banners
@@ -415,12 +416,13 @@ export const StorefrontBannerVisual = ({
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedBannerUrl = resolveApiAssetUrl(store?.banner_url);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [store?.banner_url]);
+  }, [resolvedBannerUrl]);
 
-  const hasValidBanner = Boolean(store?.banner_url && !imgFailed);
+  const hasValidBanner = Boolean(resolvedBannerUrl && !imgFailed);
   const AccentIcon = theme?.secondaryIcon || Store;
 
   return (
@@ -437,7 +439,7 @@ export const StorefrontBannerVisual = ({
 
       {hasValidBanner ? (
         <img
-          src={store.banner_url}
+          src={resolvedBannerUrl}
           alt={`${store.store_name || 'Creator storefront'} banner`}
           loading="lazy"
           onError={() => setImgFailed(true)}
@@ -472,12 +474,13 @@ export const StorefrontAvatarLogo = ({
   iconSizeClass = 'w-6 h-6',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedLogoUrl = resolveApiAssetUrl(store?.logo_url);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [store?.logo_url]);
+  }, [resolvedLogoUrl]);
 
-  const hasValidLogo = Boolean(store?.logo_url && !imgFailed);
+  const hasValidLogo = Boolean(resolvedLogoUrl && !imgFailed);
   const IconComp = theme?.icon || Store;
 
   return (
@@ -490,7 +493,7 @@ export const StorefrontAvatarLogo = ({
     >
       {hasValidLogo ? (
         <img
-          src={store.logo_url}
+          src={resolvedLogoUrl}
           alt={store?.store_name || 'Store logo'}
           loading="lazy"
           onError={() => setImgFailed(true)}

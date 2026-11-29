@@ -671,3 +671,89 @@ test('19. Stage 3.12 Admin Dashboard pending_review query & Payout production si
     'AdminPayoutPage must preserve simulation and retry actions for isolated development/test environments'
   );
 });
+
+test('20. Stage C.1: Real product photographs, gallery ordering, asset URL resolution, and empty/error states', async () => {
+  const { resolveApiAssetUrl } = await import('../src/utils/assetUrl.js');
+  const {
+    buildProductThumbnailDataUri,
+    resolveProductGalleryImages,
+    resolveProductThumbnailUrl,
+  } = await import('../src/utils/productThumbnails.js');
+
+  assert.equal(resolveApiAssetUrl(''), '');
+  assert.equal(
+    resolveApiAssetUrl('/api/uploads/images/005caa3008404ef1bcabe1058e4c76e3.png'),
+    '/api/uploads/images/005caa3008404ef1bcabe1058e4c76e3.png'
+  );
+  assert.equal(
+    resolveApiAssetUrl('https://cdn.example.com/banner.png'),
+    'https://cdn.example.com/banner.png'
+  );
+
+  // Real photos on demo-* seeded products MUST be preserved rather than replaced by SVGs
+  const demoWithPhotos = {
+    slug: 'demo-python-automation-toolkit',
+    name: 'Python Automation Toolkit',
+    image_url: '/api/uploads/images/014ebafae610417aa43850c24e37abd7.png',
+    metadata: { format: 'ZIP', demo_seed: true },
+    images: [
+      { id: 'img-2', image_url: '/api/uploads/images/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png', display_order: 2, is_primary: false },
+      { id: 'img-0', image_url: '/api/uploads/images/014ebafae610417aa43850c24e37abd7.png', display_order: 0, is_primary: true },
+      { id: 'img-1', image_url: '/api/uploads/images/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', display_order: 1, is_primary: false },
+    ],
+  };
+
+  assert.equal(
+    resolveProductThumbnailUrl(demoWithPhotos, demoWithPhotos.image_url, 0),
+    '/api/uploads/images/014ebafae610417aa43850c24e37abd7.png'
+  );
+  const resolvedGallery = resolveProductGalleryImages(demoWithPhotos);
+  assert.equal(resolvedGallery.length, 3);
+  assert.equal(resolvedGallery[0].image_url, '/api/uploads/images/014ebafae610417aa43850c24e37abd7.png');
+  assert.equal(resolvedGallery[1].image_url, '/api/uploads/images/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png');
+  assert.equal(resolvedGallery[2].image_url, '/api/uploads/images/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png');
+
+  // Products without uploaded images fall back cleanly to SVG data URIs
+  const prodWithoutPhotos = {
+    slug: 'custom-ui-kit',
+    name: 'Custom UI Kit',
+    image_url: null,
+    metadata: { format: 'FIGMA', includes: ['Components', 'Tokens'] },
+    images: [],
+  };
+  const fallbackThumb = resolveProductThumbnailUrl(prodWithoutPhotos, prodWithoutPhotos.image_url, 0);
+  assert.ok(fallbackThumb.startsWith('data:image/svg+xml'));
+  assert.equal(resolveProductGalleryImages(prodWithoutPhotos).length, 3);
+  assert.ok(buildProductThumbnailDataUri(prodWithoutPhotos, 1).startsWith('data:image/svg+xml'));
+
+  // Frontend page state & cross-origin asset URL checks
+  const homeSrc = readSrc('pages/customer/HomePage.jsx');
+  assert.ok(homeSrc.includes('catalogLoading'), 'HomePage must display loading skeletons during fetch');
+  assert.ok(homeSrc.includes('catalogError'), 'HomePage must surface actionable error alert on fetch failure');
+  assert.ok(homeSrc.includes('Creator Storefronts'), 'HomePage must expose verified creator storefronts discovery');
+  assert.ok(homeSrc.includes('No active categories published yet'), 'HomePage must render clear empty category state');
+  assert.ok(homeSrc.includes('No published products in the catalog yet'), 'HomePage must render clear empty product state');
+
+  const catalogSrc = readSrc('pages/customer/ProductsCatalogPage.jsx');
+  assert.ok(catalogSrc.includes('lastWrittenQueryRef'), 'ProductsCatalogPage must resync filters on URL searchParams navigation');
+
+  const catDetailSrc = readSrc('pages/customer/CategoryDetailPage.jsx');
+  assert.ok(catDetailSrc.includes('categoryError') && catDetailSrc.includes('productsError'), 'CategoryDetailPage must isolate category vs product errors');
+  assert.ok(catDetailSrc.includes('Pagination'), 'CategoryDetailPage must paginate products cleanly');
+
+  const storesDirSrc = readSrc('pages/customer/StoresDirectoryPage.jsx');
+  assert.ok(storesDirSrc.includes('asPaginatedItems'), 'StoresDirectoryPage must validate/normalize paginated responses');
+  assert.ok(storesDirSrc.includes('onRetry={fetchStores}'), 'StoresDirectoryPage must offer error retry');
+
+  const storePageSrc = readSrc('pages/customer/SellerStorefrontPage.jsx');
+  assert.ok(storePageSrc.includes('reloadError'), 'SellerStorefrontPage must keep header mounted on filter reload failure');
+
+  for (const rel of [
+    'components/products/ProductCard.jsx',
+    'components/products/CategoryCard.jsx',
+    'components/products/StorefrontVisual.jsx',
+    'pages/customer/ProductDetailPage.jsx',
+  ]) {
+    assert.ok(readSrc(rel).includes('resolveApiAssetUrl'), `${rel} must resolve relative /api/ image assets`);
+  }
+});

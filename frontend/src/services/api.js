@@ -1,17 +1,11 @@
 import axios from 'axios';
 import { validateApiResponse } from '../utils/apiValidation';
+import { resolveApiAssetUrl } from '../utils/assetUrl.js';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
+const API_BASE_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '/api';
 
-export function resolveApiAssetUrl(pathOrUrl) {
-  if (!pathOrUrl) return '';
-  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
-  if (API_BASE_URL.startsWith('http')) {
-    const origin = API_BASE_URL.replace(/\/api\/?$/, '');
-    return `${origin}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
-  }
-  return pathOrUrl;
-}
+export { resolveApiAssetUrl };
 
 // In-memory CSRF token holder (never stores JWT tokens in localStorage)
 let csrfTokenMemory = null;

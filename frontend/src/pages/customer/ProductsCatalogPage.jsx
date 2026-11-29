@@ -15,6 +15,7 @@ import {
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi, publicCatalogApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { asPaginatedItems, isPlainObject } from '../../utils/apiValidation';
 import { getCategoryTheme } from '../../utils/categoryTheme';
 
 const ProductsCatalogPage = () => {
@@ -50,6 +51,7 @@ const ProductsCatalogPage = () => {
 
   // Request counter to prevent stale async responses from overwriting newer filters
   const latestRequestIdRef = useRef(0);
+  const lastWrittenQueryRef = useRef(searchParams.toString());
 
   useDocumentMeta({
     title: 'Digital Product Catalog',
@@ -57,6 +59,24 @@ const ProductsCatalogPage = () => {
       'Browse and filter curated digital products, UI systems, code templates, and discounted creator toolkits.',
     canonicalPath: '/products',
   });
+
+  // Sync React filter state when URL search params change externally (header links / back-forward)
+  useEffect(() => {
+    const incomingQuery = searchParams.toString();
+    if (incomingQuery === lastWrittenQueryRef.current) return;
+    lastWrittenQueryRef.current = incomingQuery;
+    const nextSearch = searchParams.get('search') || '';
+    setSearchInput(nextSearch);
+    setDebouncedSearch(nextSearch);
+    setSelectedCategory(searchParams.get('category') || '');
+    setSelectedSeller(searchParams.get('seller') || '');
+    setOwnerType(searchParams.get('owner_type') || '');
+    setMinPrice(searchParams.get('min_price') || '');
+    setMaxPrice(searchParams.get('max_price') || '');
+    setOnSaleOnly(searchParams.get('on_sale') === 'true');
+    setSortBy(searchParams.get('sort_by') || 'newest');
+    setPage(Math.max(1, Number(searchParams.get('page') || 1) || 1));
+  }, [searchParams]);
 
   // Debounce search input (280ms)
   useEffect(() => {
@@ -69,11 +89,11 @@ const ProductsCatalogPage = () => {
   useEffect(() => {
     publicCatalogApi
       .listCategories({ page: 1, page_size: 50 })
-      .then((res) => setCategories(res.items || []))
+      .then((res) => setCategories(asPaginatedItems(res)))
       .catch(() => {});
     publicCatalogApi
       .listStores({ page: 1, page_size: 60 })
-      .then((res) => setStores(res.items || []))
+      .then((res) => setStores(asPaginatedItems(res)))
       .catch(() => {});
   }, []);
 
@@ -116,12 +136,26 @@ const ProductsCatalogPage = () => {
       urlParams.on_sale = 'true';
     }
 
-    setSearchParams(urlParams, { replace: true });
+    const nextQuery = new URLSearchParams(urlParams).toString();
+    if (nextQuery !== lastWrittenQueryRef.current) {
+      lastWrittenQueryRef.current = nextQuery;
+      setSearchParams(urlParams, { replace: true });
+    }
 
     try {
       const res = await publicCatalogApi.listProducts(apiParams);
       if (reqId !== latestRequestIdRef.current) return;
-      setData(res);
+      const items = asPaginatedItems(res);
+      setData({
+        items,
+        total: isPlainObject(res) && Number.isFinite(Number(res.total)) ? Number(res.total) : items.length,
+        page: isPlainObject(res) && Number.isFinite(Number(res.page)) ? Number(res.page) : page,
+        page_size: isPlainObject(res) && Number.isFinite(Number(res.page_size)) ? Number(res.page_size) : 12,
+        total_pages:
+          isPlainObject(res) && Number.isFinite(Number(res.total_pages))
+            ? Math.max(1, Number(res.total_pages))
+            : 1,
+      });
     } catch (err) {
       if (reqId !== latestRequestIdRef.current) return;
       const detail = err.response?.data?.detail;
@@ -217,6 +251,7 @@ const ProductsCatalogPage = () => {
   return (
     <StorefrontLayout>
       <SectionHeading
+        as="h1"
         eyebrow="Digital Marketplace"
         title="Curated Digital Products"
         subtitle="Explore verified digital assets with instant download delivery."
@@ -464,11 +499,19 @@ const ProductsCatalogPage = () => {
           count={8}
           gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch"
         />
-      ) : data.items.length === 0 ? (
+      ) : error ? null : data.items.length === 0 ? (
         <EmptyState
           icon={PackageSearch}
-          title="No products match your search criteria"
-          description="Try broadening your search keywords, adjusting the price range, or clearing active filters."
+          title={
+            hasActiveFilters
+              ? 'No products match your search criteria'
+              : 'No digital products published yet'
+          }
+          description={
+            hasActiveFilters
+              ? 'Try broadening your search keywords, adjusting the price range, or clearing active filters.'
+              : 'Published digital products will appear here as soon as they are added to the marketplace.'
+          }
           action={
             hasActiveFilters && (
               <Button variant="secondary" size="sm" onClick={handleClearFilters}>

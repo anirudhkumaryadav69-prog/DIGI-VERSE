@@ -7,12 +7,15 @@ import {
   Button,
   EmptyState,
   ErrorAlert,
+  Pagination,
   ProductCardSkeleton,
   ToastBanner,
   useDocumentMeta,
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi, publicCatalogApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { resolveApiAssetUrl } from '../../utils/assetUrl';
+import { asPaginatedItems, isPlainObject } from '../../utils/apiValidation';
 import { getCategoryTheme } from '../../utils/categoryTheme';
 import {
   CategoryDisciplineStrip,
@@ -25,8 +28,11 @@ const CategoryDetailPage = () => {
   const { isAuthenticated, refreshCartAndWishlistCounts } = useAuth();
 
   const [category, setCategory] = useState(null);
+  const [categoryImgFailed, setCategoryImgFailed] = useState(false);
   const [products, setProducts] = useState([]);
   const [totalMatching, setTotalMatching] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortBy, setSortBy] = useState('newest');
@@ -34,7 +40,8 @@ const CategoryDetailPage = () => {
 
   const [categoryLoading, setCategoryLoading] = useState(true);
   const [productsLoading, setProductsLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [categoryError, setCategoryError] = useState('');
+  const [productsError, setProductsError] = useState('');
   const [toast, setToast] = useState({ type: '', message: '' });
 
   const latestReqRef = useRef(0);
@@ -54,30 +61,38 @@ const CategoryDetailPage = () => {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  useEffect(() => {
-    setSearchInput('');
-    setDebouncedSearch('');
-    setSortBy('newest');
-    setOnSaleOnly(false);
+  const loadCategory = useCallback(() => {
     setCategoryLoading(true);
-    setError('');
+    setCategoryError('');
+    setCategoryImgFailed(false);
     publicCatalogApi
       .getCategoryBySlug(slug)
       .then((catData) => {
         setCategory(catData);
       })
       .catch(() => {
-        setError('Category not found or currently inactive.');
+        setCategory(null);
+        setCategoryError('Category not found or currently inactive.');
       })
       .finally(() => setCategoryLoading(false));
   }, [slug]);
 
+  useEffect(() => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setSortBy('newest');
+    setOnSaleOnly(false);
+    setPage(1);
+    loadCategory();
+  }, [slug, loadCategory]);
+
   const loadProducts = useCallback(() => {
     const reqId = ++latestReqRef.current;
     setProductsLoading(true);
+    setProductsError('');
     const params = {
       category: slug,
-      page: 1,
+      page,
       page_size: 24,
       sort_by: sortBy,
     };
@@ -88,19 +103,29 @@ const CategoryDetailPage = () => {
       .listProducts(params)
       .then((prodData) => {
         if (reqId !== latestReqRef.current) return;
-        setProducts(prodData.items || []);
-        setTotalMatching(prodData.total ?? (prodData.items?.length || 0));
+        const items = asPaginatedItems(prodData);
+        setProducts(items);
+        setTotalMatching(
+          isPlainObject(prodData) && Number.isFinite(Number(prodData.total))
+            ? Number(prodData.total)
+            : items.length
+        );
+        setTotalPages(
+          isPlainObject(prodData) && Number.isFinite(Number(prodData.total_pages))
+            ? Math.max(1, Number(prodData.total_pages))
+            : 1
+        );
       })
       .catch(() => {
         if (reqId !== latestReqRef.current) return;
-        setError('Unable to load products for this category right now.');
+        setProductsError('Unable to load products for this category right now.');
       })
       .finally(() => {
         if (reqId === latestReqRef.current) {
           setProductsLoading(false);
         }
       });
-  }, [slug, debouncedSearch, sortBy, onSaleOnly]);
+  }, [slug, page, debouncedSearch, sortBy, onSaleOnly]);
 
   useEffect(() => {
     loadProducts();
@@ -113,6 +138,7 @@ const CategoryDetailPage = () => {
     setDebouncedSearch('');
     setSortBy('newest');
     setOnSaleOnly(false);
+    setPage(1);
   };
 
   const handleAddToCart = async (e, prod) => {
@@ -186,10 +212,10 @@ const CategoryDetailPage = () => {
           count={4}
           gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
         />
-      ) : error || !category ? (
+      ) : categoryError || !category ? (
         <ErrorAlert
-          message={error || 'Category not found.'}
-          onRetry={loadProducts}
+          message={categoryError || 'Category not found.'}
+          onRetry={loadCategory}
         />
       ) : (
         <div className="space-y-8">
@@ -204,9 +230,18 @@ const CategoryDetailPage = () => {
               <div className="space-y-3 max-w-2xl">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <div
-                    className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${theme.iconBoxClass}`}
+                    className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 overflow-hidden ${theme.iconBoxClass}`}
                   >
-                    <CategoryVisualIcon theme={theme} className="w-6 h-6" />
+                    {resolveApiAssetUrl(category.image_url) && !categoryImgFailed ? (
+                      <img
+                        src={resolveApiAssetUrl(category.image_url)}
+                        alt={category.name}
+                        onError={() => setCategoryImgFailed(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <CategoryVisualIcon theme={theme} className="w-6 h-6" />
+                    )}
                   </div>
                   <span
                     className={`inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-semibold tabular-nums ${theme.badgeClass}`}
@@ -247,7 +282,10 @@ const CategoryDetailPage = () => {
                     id="category-product-search"
                     type="search"
                     value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
+                    onChange={(e) => {
+                      setSearchInput(e.target.value);
+                      setPage(1);
+                    }}
                     placeholder={`Search ${category.name}...`}
                     className="dv-input pl-10 pr-3.5 py-2 text-[13px]"
                   />
@@ -260,7 +298,10 @@ const CategoryDetailPage = () => {
                   <select
                     id="category-sort"
                     value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value)}
+                    onChange={(e) => {
+                      setSortBy(e.target.value);
+                      setPage(1);
+                    }}
                     className="dv-input px-3 py-2 text-[13px] font-medium sm:w-44"
                   >
                     <option value="newest">Sort: Newest</option>
@@ -273,7 +314,10 @@ const CategoryDetailPage = () => {
                     <input
                       type="checkbox"
                       checked={onSaleOnly}
-                      onChange={(e) => setOnSaleOnly(e.target.checked)}
+                      onChange={(e) => {
+                        setOnSaleOnly(e.target.checked);
+                        setPage(1);
+                      }}
                       className="accent-[#2563EB]"
                     />
                     <span>On sale</span>
@@ -301,12 +345,14 @@ const CategoryDetailPage = () => {
           </section>
 
           {/* Product Grid */}
+          {productsError && <ErrorAlert message={productsError} onRetry={loadProducts} />}
+
           {productsLoading ? (
             <ProductCardSkeleton
               count={4}
               gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
             />
-          ) : products.length === 0 ? (
+          ) : productsError ? null : products.length === 0 ? (
             <EmptyState
               icon={FolderTree}
               title={
@@ -335,16 +381,25 @@ const CategoryDetailPage = () => {
               }
             />
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
-              {products.map((prod) => (
-                <ProductCard
-                  key={prod.id}
-                  product={prod}
-                  onAddToCart={handleAddToCart}
-                  onAddToWishlist={handleAddToWishlist}
-                />
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
+                {products.map((prod) => (
+                  <ProductCard
+                    key={prod.id}
+                    product={prod}
+                    onAddToCart={handleAddToCart}
+                    onAddToWishlist={handleAddToWishlist}
+                  />
+                ))}
+              </div>
+              <Pagination
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalMatching}
+                itemLabel="products"
+                onPageChange={setPage}
+              />
+            </>
           )}
         </div>
       )}

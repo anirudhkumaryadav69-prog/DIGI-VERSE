@@ -157,11 +157,12 @@ def compute_product_pricing(
 
 def _resolve_primary_image_url(product: Product) -> Optional[str]:
     if product.images:
-        for img in product.images:
+        sorted_images = sorted(product.images, key=lambda i: (i.display_order, str(i.id)))
+        for img in sorted_images:
             if img.is_primary:
                 return img.image_url
         if not product.image_url:
-            return product.images[0].image_url
+            return sorted_images[0].image_url
     return product.image_url
 
 
@@ -1618,8 +1619,9 @@ def list_public_categories(
 
 
 def get_public_category_by_slug(db: Session, slug: str) -> CategoryPublicResponse:
+    normalized_slug = slug.strip().lower()
     category = db.scalar(
-        select(Category).where(Category.slug == slug, Category.is_active.is_(True))
+        select(Category).where(Category.slug == normalized_slug, Category.is_active.is_(True))
     )
     if not category:
         raise HTTPException(
@@ -1788,6 +1790,7 @@ def list_public_products(
 
 
 def get_public_product_by_slug(db: Session, slug: str) -> ProductPublicResponse:
+    normalized_slug = slug.strip().lower()
     product = db.scalar(
         select(Product)
         .join(Category, Product.category_id == Category.id)
@@ -1800,7 +1803,7 @@ def get_public_product_by_slug(db: Session, slug: str) -> ProductPublicResponse:
             selectinload(Product.sales),
         )
         .where(
-            Product.slug == slug,
+            Product.slug == normalized_slug,
             *_public_visibility_sql_conditions(),
         )
         .execution_options(populate_existing=True)

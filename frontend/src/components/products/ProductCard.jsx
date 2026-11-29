@@ -1,15 +1,35 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Heart, ShoppingBag, Star, Store } from 'lucide-react';
 import { formatINR } from '../common/StorefrontDesignSystem';
+import { resolveApiAssetUrl } from '../../utils/assetUrl';
 import { getCategoryTheme } from '../../utils/categoryTheme';
-import { resolveProductThumbnailUrl } from '../../utils/productThumbnails';
+import {
+  buildProductThumbnailDataUri,
+  resolveProductThumbnailUrl,
+} from '../../utils/productThumbnails';
 
 const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
+  const rawThumbnailUrl = product ? resolveProductThumbnailUrl(product, product.image_url, 0) : '';
+  const resolvedSellerLogo = resolveApiAssetUrl(product?.seller?.logo_url);
+  const [imgFailed, setImgFailed] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [rawThumbnailUrl, product?.id]);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [resolvedSellerLogo, product?.id]);
+
   if (!product) return null;
 
   const theme = getCategoryTheme(product.category?.slug || product.category?.name);
   const BadgeIcon = theme.badgeIcon || theme.icon;
-  const thumbnailUrl = resolveProductThumbnailUrl(product, product.image_url, 0);
+  const thumbnailUrl = !imgFailed
+    ? rawThumbnailUrl
+    : buildProductThumbnailDataUri(product, 0);
 
   const ratingValue = Number(product.average_rating ?? product.rating ?? 0);
   const reviewCount = Number(product.review_count ?? 0);
@@ -40,6 +60,7 @@ const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
             loading="lazy"
             width="640"
             height="400"
+            onError={() => setImgFailed(true)}
             className="w-full h-full object-cover group-hover:scale-[1.025] transition-transform duration-300 ease-out"
           />
 
@@ -87,11 +108,12 @@ const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
 
           <div className="mb-2.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[#94A3B8]">
             <div className="flex items-center gap-1.5 min-w-0">
-              {product.seller?.logo_url ? (
+              {resolvedSellerLogo && !logoFailed ? (
                 <img
-                  src={product.seller.logo_url}
+                  src={resolvedSellerLogo}
                   alt=""
                   loading="lazy"
+                  onError={() => setLogoFailed(true)}
                   className="w-4 h-4 rounded-full object-cover border border-[#D5DEE8] shrink-0"
                 />
               ) : (

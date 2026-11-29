@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, MapPin, Package, Search, Store } from 'lucide-react';
 import StorefrontLayout from '../../components/common/StorefrontLayout';
 import {
   Badge,
+  Button,
   EmptyState,
   ErrorAlert,
   LoadingState,
@@ -17,6 +18,7 @@ import {
 } from '../../components/products/StorefrontVisual';
 import { resolveStorefrontTheme } from '../../utils/categoryTheme';
 import { publicCatalogApi } from '../../services/api';
+import { asPaginatedItems, isPlainObject } from '../../utils/apiValidation';
 
 const StoresDirectoryPage = () => {
   const [data, setData] = useState({ items: [], total: 0, page: 1, total_pages: 1 });
@@ -37,19 +39,35 @@ const StoresDirectoryPage = () => {
     return () => clearTimeout(t);
   }, [search]);
 
-  useEffect(() => {
+  const fetchStores = useCallback(() => {
     setLoading(true);
     setError('');
     publicCatalogApi
       .listStores({ page, page_size: 18, search: debounced.trim() || undefined })
-      .then((res) => setData(res))
+      .then((res) => {
+        const items = asPaginatedItems(res);
+        setData({
+          items,
+          total: isPlainObject(res) && Number.isFinite(Number(res.total)) ? Number(res.total) : items.length,
+          page: isPlainObject(res) && Number.isFinite(Number(res.page)) ? Number(res.page) : page,
+          total_pages:
+            isPlainObject(res) && Number.isFinite(Number(res.total_pages))
+              ? Math.max(1, Number(res.total_pages))
+              : 1,
+        });
+      })
       .catch(() => setError('Unable to load creator stores right now.'))
       .finally(() => setLoading(false));
   }, [page, debounced]);
 
+  useEffect(() => {
+    fetchStores();
+  }, [fetchStores]);
+
   return (
     <StorefrontLayout>
       <SectionHeading
+        as="h1"
         eyebrow="Verified Sellers"
         title="Creator Storefronts"
         subtitle="Discover independent studios and verified digital creators publishing on DIGI-VERSE."
@@ -79,19 +97,41 @@ const StoresDirectoryPage = () => {
       />
 
       <div className="space-y-8">
-        {error && <ErrorAlert message={error} />}
+        {error && <ErrorAlert message={error} onRetry={fetchStores} />}
 
         {loading ? (
           <LoadingState label="Loading creator storefronts..." />
-        ) : !data.items.length ? (
+        ) : error ? null : !data.items.length ? (
           <EmptyState
             icon={Store}
-            title="No creator storefronts match your search"
-            description="Browse all digital products or become the first verified creator in this niche."
+            title={
+              debounced.trim()
+                ? 'No creator storefronts match your search'
+                : 'No creator storefronts published yet'
+            }
+            description={
+              debounced.trim()
+                ? 'Try clearing your search or browse all published digital products.'
+                : 'Approved creator stores will appear here as soon as sellers onboard onto DIGI-VERSE.'
+            }
             action={
-              <Link to="/products" className="dv-btn-primary px-5 py-2.5 text-xs font-semibold inline-block">
-                Browse All Products
-              </Link>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {debounced.trim() && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSearch('');
+                      setPage(1);
+                    }}
+                  >
+                    Clear search
+                  </Button>
+                )}
+                <Link to="/products" className="dv-btn-primary px-5 py-2.5 text-xs font-semibold inline-block">
+                  Browse All Products
+                </Link>
+              </div>
             }
           />
         ) : (
@@ -110,9 +150,13 @@ const StoresDirectoryPage = () => {
                     </div>
 
                     <div className="p-5 pt-0 relative z-10">
-                      <div className="flex items-end justify-between gap-2 -mt-7 mb-3">
-                        <StorefrontAvatarLogo store={store} theme={theme} />
-                        <Badge variant="accent">{store.business_type}</Badge>
+                      <div className="flex items-start justify-between gap-2 mb-3">
+                        <div className="-mt-7 shrink-0">
+                          <StorefrontAvatarLogo store={store} theme={theme} />
+                        </div>
+                        <Badge variant="accent" className="mt-2.5 min-w-0 max-w-full">
+                          <span className="truncate">{store.business_type}</span>
+                        </Badge>
                       </div>
 
                       <h2 className="text-lg font-bold text-[#F1F5F9] group-hover:text-[#60A5FA] transition">

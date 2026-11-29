@@ -3,6 +3,7 @@ import { FolderTree, Search } from 'lucide-react';
 import StorefrontLayout from '../../components/common/StorefrontLayout';
 import CategoryCard from '../../components/products/CategoryCard';
 import {
+  Button,
   EmptyState,
   ErrorAlert,
   LoadingState,
@@ -10,10 +11,12 @@ import {
   useDocumentMeta,
 } from '../../components/common/StorefrontDesignSystem';
 import { publicCatalogApi } from '../../services/api';
+import { asPaginatedItems } from '../../utils/apiValidation';
 
 const CategoriesPage = () => {
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -23,15 +26,20 @@ const CategoriesPage = () => {
     canonicalPath: '/categories',
   });
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const fetchCategories = useCallback(() => {
     setLoading(true);
     setError('');
     publicCatalogApi
-      .listCategories({ page: 1, page_size: 50, search: search.trim() || undefined })
-      .then((res) => setCategories(res.items || []))
+      .listCategories({ page: 1, page_size: 50, search: debouncedSearch || undefined })
+      .then((res) => setCategories(asPaginatedItems(res)))
       .catch(() => setError('Unable to load categories right now.'))
       .finally(() => setLoading(false));
-  }, [search]);
+  }, [debouncedSearch]);
 
   useEffect(() => {
     fetchCategories();
@@ -40,9 +48,10 @@ const CategoriesPage = () => {
   return (
     <StorefrontLayout>
       <SectionHeading
+        as="h1"
         eyebrow="Browse Collections"
         title="Digital Product Categories"
-        subtitle="Explore curated toolkits, UI kits, study guides, templates, and creator assets across eight marketplace categories."
+        subtitle="Explore curated toolkits, UI kits, study guides, templates, and creator assets across marketplace categories."
         action={
           <div className="relative w-full sm:w-72">
             <label htmlFor="category-search" className="sr-only">
@@ -68,11 +77,22 @@ const CategoriesPage = () => {
 
       {loading ? (
         <LoadingState label="Loading categories..." />
-      ) : categories.length === 0 ? (
+      ) : error ? null : categories.length === 0 ? (
         <EmptyState
           icon={FolderTree}
-          title="No categories found"
-          description="No active product categories matched your search."
+          title={debouncedSearch ? 'No categories match your search' : 'No categories published yet'}
+          description={
+            debouncedSearch
+              ? 'Try another search term or clear your search filter.'
+              : 'Categories will appear here as soon as they are published in the catalog.'
+          }
+          action={
+            debouncedSearch && (
+              <Button variant="secondary" size="sm" onClick={() => setSearch('')}>
+                Clear search
+              </Button>
+            )
+          }
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">

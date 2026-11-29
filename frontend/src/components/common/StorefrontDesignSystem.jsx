@@ -170,7 +170,14 @@ export const Badge = ({ children, variant = 'neutral', className = '' }) => {
 /**
  * Reusable SectionHeading component.
  */
-export const SectionHeading = ({ eyebrow, title, subtitle, action, className = '' }) => (
+export const SectionHeading = ({
+  eyebrow,
+  title,
+  subtitle,
+  action,
+  as: HeadingTag = 'h2',
+  className = '',
+}) => (
   <div
     className={`flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8 ${className}`}
   >
@@ -180,9 +187,9 @@ export const SectionHeading = ({ eyebrow, title, subtitle, action, className = '
           {eyebrow}
         </p>
       )}
-      <h2 className="text-[26px] sm:text-[32px] leading-[1.2] font-bold tracking-tight text-[#F1F5F9]">
+      <HeadingTag className="text-[26px] sm:text-[32px] leading-[1.2] font-bold tracking-tight text-[#F1F5F9]">
         {title}
-      </h2>
+      </HeadingTag>
       {subtitle && (
         <p className="text-[15px] leading-relaxed text-[#94A3B8] mt-2 max-w-2xl">{subtitle}</p>
       )}

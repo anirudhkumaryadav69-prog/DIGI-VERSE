@@ -1,12 +1,22 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
+import { resolveApiAssetUrl } from '../../utils/assetUrl';
 import { getCategoryTheme } from '../../utils/categoryTheme';
 import { CategoryDisciplineStrip, CategoryVisualIcon } from './CategoryVisual';
 
 const CategoryCard = ({ category }) => {
+  const resolvedImageUrl = resolveApiAssetUrl(category?.image_url);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedImageUrl]);
+
   if (!category) return null;
 
   const theme = getCategoryTheme(category.slug || category.name);
+  const showImage = Boolean(resolvedImageUrl && !imgFailed);
 
   return (
     <Link
@@ -18,9 +28,19 @@ const CategoryCard = ({ category }) => {
       <div>
         <div className="flex items-center justify-between gap-3 mb-4 pt-1">
           <div
-            className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${theme.iconBoxClass}`}
+            className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 overflow-hidden ${theme.iconBoxClass}`}
           >
-            <CategoryVisualIcon theme={theme} className="w-5 h-5" />
+            {showImage ? (
+              <img
+                src={resolvedImageUrl}
+                alt={category.name}
+                loading="lazy"
+                onError={() => setImgFailed(true)}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <CategoryVisualIcon theme={theme} className="w-5 h-5" />
+            )}
           </div>
           <span className="text-[12px] font-medium rounded-full px-2.5 py-0.5 bg-[#18243A] border border-[#D5DEE8] text-[#F1F5F9] tabular-nums">
             {category.product_count} {category.product_count === 1 ? 'product' : 'products'}

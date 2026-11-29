@@ -623,3 +623,54 @@ def test_discount_management_and_public_catalog_filtering_sorting_and_security(
     assert r_cats.json()["total"] == 1
     assert r_cats.json()["items"][0]["slug"] == "ui-kits"
     assert r_cats.json()["items"][0]["product_count"] == 2
+
+
+def test_public_empty_catalog_and_case_normalized_slug_and_primary_image(
+    api_client, db, make_category, make_product
+):
+    from app.models.catalog import ProductImage
+
+    # 1. Empty catalog returns valid paginated zero-item responses across categories, products, stores
+    for path in ("/api/categories", "/api/products", "/api/stores"):
+        res = api_client.get(path)
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["items"] == []
+        assert payload["total"] == 0
+        assert payload["total_pages"] == 1
+
+    # 2. Case-insensitive / whitespace-trimmed public slug lookups + deterministic primary image selection
+    cat = make_category(name="Developer Kits", slug="developer-kits", is_active=True)
+    prod = make_product(
+        category=cat,
+        name="API Blueprint Pack",
+        slug="api-blueprint-pack",
+        image_url=None,
+        is_active=True,
+    )
+    img2 = ProductImage(
+        product_id=prod.id,
+        image_url="/api/uploads/images/22222222222222222222222222222222.png",
+        display_order=1,
+        is_primary=True,
+    )
+    img1 = ProductImage(
+        product_id=prod.id,
+        image_url="/api/uploads/images/11111111111111111111111111111111.png",
+        display_order=0,
+        is_primary=False,
+    )
+    db.add_all([img2, img1])
+    db.commit()
+
+    r_cat = api_client.get("/api/categories/Developer-Kits ")
+    assert r_cat.status_code == 200
+    assert r_cat.json()["slug"] == "developer-kits"
+    assert r_cat.json()["product_count"] == 1
+
+    r_prod = api_client.get("/api/products/API-Blueprint-Pack ")
+    assert r_prod.status_code == 200
+    body = r_prod.json()
+    assert body["slug"] == "api-blueprint-pack"
+    assert body["image_url"] == "/api/uploads/images/22222222222222222222222222222222.png"
+    assert [img["display_order"] for img in body["images"]] == [0, 1]

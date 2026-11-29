@@ -1,5 +1,5 @@
-import { Suspense, lazy } from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Suspense, lazy, useEffect } from 'react';
+import { Routes, Route, useLocation, useNavigationType } from 'react-router-dom';
 import ProtectedRoute from './ProtectedRoute';
 import AdminRoute from './AdminRoute';
 import SellerRoute from './SellerRoute';
@@ -58,9 +58,23 @@ const AdminSettingsPage = lazy(() => import('../pages/admin/AdminSettingsPage'))
 const AdminFinancialPage = lazy(() => import('../pages/admin/AdminFinancialPage'));
 const AdminPayoutPage = lazy(() => import('../pages/admin/AdminPayoutPage'));
 
+const ScrollToTop = () => {
+  const { pathname, search } = useLocation();
+  const navigationType = useNavigationType();
+
+  useEffect(() => {
+    if (navigationType === 'PUSH') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [pathname, search, navigationType]);
+
+  return null;
+};
+
 const AppRoutes = () => {
   return (
     <Suspense fallback={<LoadingState label="Loading Application..." />}>
+      <ScrollToTop />
       <Routes>
         {/* Public Storefront, Catalog & Customer Authentication Routes */}
         <Route path="/" element={<HomePage />} />

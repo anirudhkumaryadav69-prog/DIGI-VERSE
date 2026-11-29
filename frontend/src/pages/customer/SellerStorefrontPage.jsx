@@ -5,9 +5,12 @@ import StorefrontLayout from '../../components/common/StorefrontLayout';
 import ProductCard from '../../components/products/ProductCard';
 import {
   Badge,
+  Button,
   EmptyState,
+  ErrorAlert,
   LoadingState,
   Pagination,
+  ProductCardSkeleton,
   ToastBanner,
   useDocumentMeta,
 } from '../../components/common/StorefrontDesignSystem';
@@ -17,6 +20,7 @@ import {
 } from '../../components/products/StorefrontVisual';
 import { resolveStorefrontTheme } from '../../utils/categoryTheme';
 import { commerceApi, publicCatalogApi } from '../../services/api';
+import { asPaginatedItems, isPlainObject } from '../../utils/apiValidation';
 import { useAuth } from '../../context/AuthContext';
 
 const SellerStorefrontPage = () => {
@@ -32,6 +36,7 @@ const SellerStorefrontPage = () => {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reloadError, setReloadError] = useState('');
   const [toast, setToast] = useState({ type: '', message: '' });
 
   useDocumentMeta({
@@ -43,6 +48,17 @@ const SellerStorefrontPage = () => {
   });
 
   useEffect(() => {
+    setStorefront(null);
+    setSearch('');
+    setDebounced('');
+    setSelectedCategory('');
+    setSortBy('newest');
+    setPage(1);
+    setError('');
+    setReloadError('');
+  }, [storeSlug]);
+
+  useEffect(() => {
     const t = setTimeout(() => setDebounced(search), 250);
     return () => clearTimeout(t);
   }, [search]);
@@ -50,6 +66,7 @@ const SellerStorefrontPage = () => {
   const loadStorefront = useCallback(async () => {
     setLoading(true);
     setError('');
+    setReloadError('');
     try {
       const res = await publicCatalogApi.getStoreBySlug(storeSlug, {
         page,
@@ -58,15 +75,34 @@ const SellerStorefrontPage = () => {
         category: selectedCategory || undefined,
         sort_by: sortBy,
       });
-      setStorefront(res);
+      const productPage = isPlainObject(res?.products) ? res.products : {};
+      const items = asPaginatedItems(productPage);
+      setStorefront({
+        ...res,
+        products: {
+          ...productPage,
+          items,
+          total: Number.isFinite(Number(productPage.total)) ? Number(productPage.total) : items.length,
+          page: Number.isFinite(Number(productPage.page)) ? Number(productPage.page) : page,
+          total_pages: Number.isFinite(Number(productPage.total_pages))
+            ? Math.max(1, Number(productPage.total_pages))
+            : 1,
+        },
+      });
     } catch (err) {
       const detail = err.response?.data?.detail;
-      setError(
+      const msg =
         typeof detail === 'string'
           ? detail
-          : 'This seller storefront is not available or is currently inactive.'
-      );
-      setStorefront(null);
+          : 'This seller storefront is not available or is currently inactive.';
+      setStorefront((prev) => {
+        if (prev && prev.seller?.store_slug === storeSlug) {
+          setReloadError('Unable to update storefront products right now.');
+          return prev;
+        }
+        setError(msg);
+        return null;
+      });
     } finally {
       setLoading(false);
     }
@@ -148,16 +184,18 @@ const SellerStorefrontPage = () => {
             <StorefrontBannerVisual store={seller} theme={storeTheme} showDomainPill={true} />
           </div>
 
-          <div className="p-6 sm:p-8 pt-0 relative z-10">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 -mt-10 mb-5">
-              <div className="flex items-end gap-4">
-                <StorefrontAvatarLogo
-                  store={seller}
-                  theme={storeTheme}
-                  sizeClass="w-20 h-20 rounded-2xl shadow-md"
-                  iconSizeClass="w-8 h-8"
-                />
-                <div className="pb-1">
+          <div className="p-6 sm:p-8 pt-4 relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-4 min-w-0">
+                <div className="-mt-14 shrink-0">
+                  <StorefrontAvatarLogo
+                    store={seller}
+                    theme={storeTheme}
+                    sizeClass="w-20 h-20 rounded-2xl shadow-md"
+                    iconSizeClass="w-8 h-8"
+                  />
+                </div>
+                <div className="pb-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="text-2xl sm:text-3xl font-bold text-[#F1F5F9]">
                       {seller.store_name}
@@ -275,11 +313,43 @@ const SellerStorefrontPage = () => {
         </div>
 
         {/* Store Products Grid */}
-        {!products.items.length ? (
+        {reloadError && <ErrorAlert message={reloadError} onRetry={loadStorefront} />}
+
+        {loading && storefront ? (
+          <ProductCardSkeleton
+            count={4}
+            gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
+          />
+        ) : reloadError ? null : !products.items.length ? (
           <EmptyState
             icon={Package}
-            title="No published products found"
-            description="Try clearing your search or category filter, or explore other verified storefronts."
+            title={
+              debounced.trim() || selectedCategory || sortBy !== 'newest'
+                ? 'No published products match these store filters'
+                : 'No published products in this storefront yet'
+            }
+            description={
+              debounced.trim() || selectedCategory || sortBy !== 'newest'
+                ? 'Try clearing your search or category filter, or explore other verified storefronts.'
+                : 'Check back soon or browse the wider DIGI-VERSE catalog.'
+            }
+            action={
+              (debounced.trim() || selectedCategory || sortBy !== 'newest') && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setSearch('');
+                    setDebounced('');
+                    setSelectedCategory('');
+                    setSortBy('newest');
+                    setPage(1);
+                  }}
+                >
+                  Clear store filters
+                </Button>
+              )
+            }
           />
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 items-stretch">
