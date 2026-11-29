@@ -128,6 +128,18 @@ class OrderItem(Base):
         CheckConstraint("quantity >= 1", name="quantity_positive"),
         CheckConstraint("purchase_price >= 0", name="purchase_price_non_negative"),
         CheckConstraint("original_price_snapshot >= 0", name="original_price_non_negative"),
+        CheckConstraint(
+            "(commission_rate_snapshot IS NULL AND commission_amount_snapshot IS NULL "
+            "AND gross_amount_snapshot IS NULL AND net_amount_snapshot IS NULL "
+            "AND commission_currency_snapshot IS NULL AND commission_source_snapshot IS NULL "
+            "AND commission_snapshotted_at IS NULL) "
+            "OR (commission_rate_snapshot >= 0 AND commission_amount_snapshot >= 0 "
+            "AND gross_amount_snapshot >= 0 AND net_amount_snapshot >= 0 "
+            "AND commission_currency_snapshot ~ '^[A-Z]{3}$' "
+            "AND commission_source_snapshot IN ('global_default', 'seller_override', 'platform_owned') "
+            "AND commission_snapshotted_at IS NOT NULL)",
+            name="commission_snapshot_values_valid",
+        ),
         Index("ix_order_items_seller_order", "seller_id", "order_id"),
     )
 

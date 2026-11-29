@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     text,
 )
@@ -202,7 +203,9 @@ class PayoutRequest(TimestampMixin, Base):
     reconciled_by_admin_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         Uuid, ForeignKey("admins.id", ondelete="SET NULL")
     )
-    snapshot_metadata: Mapped[dict] = mapped_column("snapshot_metadata", JSONB, nullable=False, default=dict)
+    snapshot_metadata: Mapped[dict] = mapped_column(
+        "snapshot_metadata", JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="payout_request_amount_positive"),
@@ -264,11 +267,10 @@ class PayoutExecutionAttempt(TimestampMixin, Base):
             "outcome IN ('success', 'failed', 'uncertain')",
             name="payout_attempt_outcome_valid",
         ),
-        Index(
-            "uq_payout_attempt_request_no",
+        UniqueConstraint(
             "payout_request_id",
             "attempt_no",
-            unique=True,
+            name="uq_payout_attempt_request_no",
         ),
         Index(
             "uq_payout_attempt_provider_reference",

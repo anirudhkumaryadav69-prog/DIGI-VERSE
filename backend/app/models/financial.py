@@ -61,6 +61,7 @@ class SellerCommissionOverride(TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint("rate >= 0", name="seller_commission_non_negative"),
+        CheckConstraint("rate <= 100", name="seller_override_currency_independent"),
     )
 
 
@@ -138,7 +139,9 @@ class FinancialTransaction(Base):
         Uuid, ForeignKey("seller_profiles.id", ondelete="SET NULL")
     )
     provider_transaction_id: Mapped[Optional[str]] = mapped_column(String(100))
-    metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, default=dict)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
     posted_at: Mapped[datetime] = created_at_col()
 
     __table_args__ = (
