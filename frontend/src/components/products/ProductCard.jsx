@@ -4,20 +4,11 @@ import { Heart, ShoppingBag, Star, Store } from 'lucide-react';
 import { formatINR } from '../common/StorefrontDesignSystem';
 import { resolveApiAssetUrl } from '../../utils/assetUrl';
 import { getCategoryTheme } from '../../utils/categoryTheme';
-import {
-  buildProductThumbnailDataUri,
-  resolveProductThumbnailUrl,
-} from '../../utils/productThumbnails';
+import ProductArtwork3D from './ProductArtwork3D';
 
 const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
-  const rawThumbnailUrl = product ? resolveProductThumbnailUrl(product, product.image_url, 0) : '';
   const resolvedSellerLogo = resolveApiAssetUrl(product?.seller?.logo_url);
-  const [imgFailed, setImgFailed] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [rawThumbnailUrl, product?.id]);
 
   useEffect(() => {
     setLogoFailed(false);
@@ -27,17 +18,13 @@ const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
 
   const theme = getCategoryTheme(product.category?.slug || product.category?.name);
   const BadgeIcon = theme.badgeIcon || theme.icon;
-  const thumbnailUrl = !imgFailed
-    ? rawThumbnailUrl
-    : buildProductThumbnailDataUri(product, 0);
 
   const ratingValue = Number(product.average_rating ?? product.rating ?? 0);
   const reviewCount = Number(product.review_count ?? 0);
   const hasGenuineRating = ratingValue > 0 && reviewCount > 0;
 
-  const formatLabel = product.product_metadata?.format
-    ? String(product.product_metadata.format).toUpperCase()
-    : null;
+  const rawFormat = product.metadata?.format || product.product_metadata?.format;
+  const formatLabel = rawFormat ? String(rawFormat).toUpperCase() : null;
   const discountPercentage = product.active_discount
     ? Math.round(Number(product.active_discount.discount_percentage))
     : 0;
@@ -49,19 +36,20 @@ const ProductCard = ({ product, onAddToCart, onAddToWishlist }) => {
   return (
     <article className="group dv-card-interactive h-full flex flex-col justify-between overflow-hidden rounded-2xl bg-[#111C30] border border-[#D5DEE8]">
       <div className="flex-1 flex flex-col">
-        {/* Consistent 16:10 Product Cover Thumbnail */}
+        {/* Consistent 16:10 Product Cover Visual */}
         <Link
           to={`/products/${product.slug}`}
-          className="block aspect-16/10 bg-[#18243A] relative overflow-hidden border-b border-[#E5E7EB]"
+          className="block aspect-16/10 bg-[#070C18] relative overflow-hidden border-b border-[#E5E7EB]"
         >
-          <img
-            src={thumbnailUrl}
+          <ProductArtwork3D
+            product={product}
+            src={product.image_url}
+            slideIndex={0}
             alt={product.name}
             loading="lazy"
             width="640"
             height="400"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover group-hover:scale-[1.025] transition-transform duration-300 ease-out"
+            imgClassName="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300 ease-out"
           />
 
           {formatLabel && (

@@ -757,3 +757,68 @@ test('20. Stage C.1: Real product photographs, gallery ordering, asset URL resol
     assert.ok(readSrc(rel).includes('resolveApiAssetUrl'), `${rel} must resolve relative /api/ image assets`);
   }
 });
+
+test('21. Premium 3D Product Visuals: 32 distinct SVG mockups, real photo preservation, and ProductArtwork3D wiring', async () => {
+  const {
+    PRODUCT_SLUG_ARTWORK_MAP,
+    buildProductArtwork3dDataUri,
+    detectProductArtworkKey,
+  } = await import('../src/utils/productArtwork3d.js');
+  const {
+    resolveProductVisualGallery,
+    resolveProductVisualUrl,
+    shouldUseCustom3DArtwork,
+  } = await import('../src/utils/productThumbnails.js');
+
+  const mappedSlugs = Object.keys(PRODUCT_SLUG_ARTWORK_MAP);
+  const mappedScenes = Object.values(PRODUCT_SLUG_ARTWORK_MAP);
+  assert.equal(mappedSlugs.length, 32, 'All 32 demo products must map to explicit 3D artwork');
+  assert.equal(new Set(mappedScenes).size, 32, 'Every mapped product must have a unique visual scene key');
+
+  for (const slug of mappedSlugs) {
+    const sample = { slug, name: slug.replace(/^demo-/, ''), metadata: { demo_seed: true, format: 'ZIP' } };
+    assert.equal(shouldUseCustom3DArtwork(sample), true);
+    const svgUri = buildProductArtwork3dDataUri(sample, 0);
+    assert.ok(svgUri.startsWith('data:image/svg+xml;charset=utf-8,'));
+    const decoded = decodeURIComponent(svgUri.split(',')[1]);
+    assert.ok(
+      decoded.includes('filter="url(#drop3d)"') || decoded.includes('filter="url(#softFloat)"'),
+      `${slug} must include 3D layered depth filter`
+    );
+    assert.ok(
+      decoded.includes('url(#glassHighlight)') || decoded.includes('url(#glassCard)'),
+      `${slug} must include 3D glass surface shading`
+    );
+    assert.ok(buildProductArtwork3dDataUri(sample, 1).startsWith('data:image/svg+xml'));
+    assert.ok(buildProductArtwork3dDataUri(sample, 2).startsWith('data:image/svg+xml'));
+    assert.equal(resolveProductVisualGallery(sample).length, 3);
+  }
+
+  // Genuine uploaded seller/admin product photography must be preserved untouched
+  const realProduct = {
+    slug: 'pro-studio-ui-system',
+    name: 'Pro Studio UI System',
+    image_url: '/api/uploads/images/11111111111111111111111111111111.png',
+    metadata: { format: 'FIGMA' },
+    images: [
+      { id: 'r1', image_url: '/api/uploads/images/11111111111111111111111111111111.png', display_order: 0 },
+      { id: 'r2', image_url: '/api/uploads/images/22222222222222222222222222222222.png', display_order: 1 },
+    ],
+  };
+  assert.equal(shouldUseCustom3DArtwork(realProduct), false);
+  assert.equal(
+    resolveProductVisualUrl(realProduct, realProduct.image_url, 0),
+    '/api/uploads/images/11111111111111111111111111111111.png'
+  );
+  assert.equal(resolveProductVisualGallery(realProduct).length, 2);
+  assert.equal(detectProductArtworkKey({ slug: 'python-guide-book', name: 'Python Guide' }), 'edu_python_guide');
+
+  for (const rel of [
+    'components/products/ProductCard.jsx',
+    'pages/customer/ProductDetailPage.jsx',
+    'pages/customer/CartPage.jsx',
+    'pages/customer/WishlistPage.jsx',
+  ]) {
+    assert.ok(readSrc(rel).includes('ProductArtwork3D'), `${rel} must render ProductArtwork3D`);
+  }
+});

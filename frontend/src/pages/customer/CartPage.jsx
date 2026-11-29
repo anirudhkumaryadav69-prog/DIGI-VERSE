@@ -23,10 +23,7 @@ import {
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import {
-  buildProductThumbnailDataUri,
-  resolveProductThumbnailUrl,
-} from '../../utils/productThumbnails';
+import ProductArtwork3D from '../../components/products/ProductArtwork3D';
 
 const CartPage = () => {
   const navigate = useNavigate();
@@ -185,34 +182,22 @@ const CartPage = () => {
                 <div className="flex items-center gap-4">
                   <Link
                     to={`/products/${item.product_slug}`}
-                    className="w-20 h-16 rounded-xl bg-[#18243A] border border-[#E5E7EB] shrink-0 overflow-hidden flex items-center justify-center"
+                    className="w-20 h-16 rounded-xl bg-[#070C18] border border-[#E5E7EB] shrink-0 overflow-hidden flex items-center justify-center"
                   >
-                    <img
-                      src={resolveProductThumbnailUrl(
-                        {
-                          slug: item.product_slug,
-                          name: item.product_name,
-                          category: { name: item.category_name },
-                        },
-                        item.thumbnail_url,
-                        0
-                      )}
+                    <ProductArtwork3D
+                      product={{
+                        slug: item.product_slug,
+                        name: item.product_name,
+                        category: { name: item.category_name },
+                      }}
+                      src={item.thumbnail_url}
+                      slideIndex={0}
                       alt={item.product_name}
                       loading="lazy"
-                      onError={(e) => {
-                        if (!e.currentTarget.dataset.fallbackApplied) {
-                          e.currentTarget.dataset.fallbackApplied = '1';
-                          e.currentTarget.src = buildProductThumbnailDataUri(
-                            {
-                              slug: item.product_slug,
-                              name: item.product_name,
-                              category: { name: item.category_name },
-                            },
-                            0
-                          );
-                        }
-                      }}
-                      className="w-full h-full object-cover"
+                      width="160"
+                      height="128"
+                      interactiveSheen={false}
+                      imgClassName="w-full h-full object-cover"
                     />
                   </Link>
 

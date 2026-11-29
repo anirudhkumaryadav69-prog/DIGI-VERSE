@@ -15,10 +15,7 @@ import {
 } from '../../components/common/StorefrontDesignSystem';
 import { commerceApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import {
-  buildProductThumbnailDataUri,
-  resolveProductThumbnailUrl,
-} from '../../utils/productThumbnails';
+import ProductArtwork3D from '../../components/products/ProductArtwork3D';
 
 const WishlistPage = () => {
   const { refreshCartAndWishlistCounts } = useAuth();
@@ -163,34 +160,21 @@ const WishlistPage = () => {
               <div>
                 <Link
                   to={`/products/${item.product_slug}`}
-                  className="block aspect-16/10 bg-[#18243A] relative border-b border-[#E5E7EB]"
+                  className="block aspect-16/10 bg-[#070C18] relative border-b border-[#E5E7EB]"
                 >
-                  <img
-                    src={resolveProductThumbnailUrl(
-                      {
-                        slug: item.product_slug,
-                        name: item.product_name,
-                        category: { name: item.category_name },
-                      },
-                      item.image_url,
-                      0
-                    )}
+                  <ProductArtwork3D
+                    product={{
+                      slug: item.product_slug,
+                      name: item.product_name,
+                      category: { name: item.category_name },
+                    }}
+                    src={item.image_url}
+                    slideIndex={0}
                     alt={item.product_name}
                     loading="lazy"
-                    onError={(e) => {
-                      if (!e.currentTarget.dataset.fallbackApplied) {
-                        e.currentTarget.dataset.fallbackApplied = '1';
-                        e.currentTarget.src = buildProductThumbnailDataUri(
-                          {
-                            slug: item.product_slug,
-                            name: item.product_name,
-                            category: { name: item.category_name },
-                          },
-                          0
-                        );
-                      }
-                    }}
-                    className="w-full h-full object-cover"
+                    width="640"
+                    height="400"
+                    imgClassName="w-full h-full object-cover"
                   />
                   {item.is_on_sale && item.active_discount && (
                     <span className="absolute top-2.5 right-3 rounded-full bg-[#16A34A] text-white text-[11px] font-semibold px-2.5 py-0.5 shadow-xs">
