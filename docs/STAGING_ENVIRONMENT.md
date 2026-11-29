@@ -2,7 +2,7 @@
 
 > [!CAUTION]
 > **Secret Hygiene Rule**
-> Never commit real passwords, JWT keys, R2/S3 access keys, Razorpay secrets, Resend keys, or Meta WhatsApp tokens into `.env`, `.env.staging.example`, `render.yaml`, or Git history. Store real secrets only in your deployment platform's encrypted secret manager.
+> Never commit real passwords, JWT keys, Backblaze B2 / S3 access keys, Razorpay secrets, Resend keys, or Meta WhatsApp tokens into `.env`, `.env.staging.example`, `render.yaml`, or Git history. Store real secrets only in your deployment platform's encrypted secret manager.
 
 Templates included in repository:
 - Backend template: [backend/.env.staging.example](file:///d:/PROJECTS/DIGI%20VERSE/backend/.env.staging.example)
@@ -35,16 +35,25 @@ Templates included in repository:
 | `ALLOWED_HOSTS` | Yes | `["staging.your-domain.example","api-staging.your-domain.example"]` | JSON array for `TrustedHostMiddleware`. |
 | `RATE_LIMIT_USE_DB` | Yes | `True` | Shares rate-limit counters across multiple Uvicorn workers in PostgreSQL. |
 
-### Private Asset Storage (S3 / Cloudflare R2)
+### Private Object Storage (Backblaze B2 / S3-Compatible)
 | Variable | Required in Staging | Recommended Staging Value / Rule | Notes |
 | :--- | :--- | :--- | :--- |
 | `ASSET_STORAGE_BACKEND` | Yes | `s3` | Enforced by `validate_staging_readiness()`. |
-| `ASSET_STORAGE_BUCKET` | Yes | `digiverse-staging-private-assets` | Private bucket only; zero public object ACLs. |
-| `ASSET_STORAGE_REGION` | Yes | `auto` (R2) or AWS region (`ap-south-1`) | Signed in AWS SigV4 requests. |
-| `ASSET_STORAGE_ENDPOINT_URL` | Conditional | `https://<account_id>.r2.cloudflarestorage.com` | Required for Cloudflare R2, MinIO, or S3-compatible stores. |
-| `ASSET_STORAGE_ACCESS_KEY` | Yes | Bucket-scoped IAM / R2 API token key ID | Write/Get/Head/Delete on `products/*` only. |
-| `ASSET_STORAGE_SECRET_KEY` | Yes | Bucket-scoped secret access key | Keep encrypted in platform secret store. |
-| `ASSET_STORAGE_USE_PATH_STYLE` | Yes | `True` (R2/MinIO) or `False` (AWS virtual-host) | Controls SigV4 URL path style. |
+| `ASSET_STORAGE_BUCKET` | Yes | `digiverse-staging-private-assets` | Private bucket only; zero public access. |
+| `ASSET_STORAGE_REGION` | Yes | `eu-central-003` | Signed in AWS SigV4 requests (do not leave at `auto` for B2). |
+| `ASSET_STORAGE_ENDPOINT_URL` | Yes | `https://s3.eu-central-003.backblazeb2.com` | Backblaze B2 S3-compatible regional endpoint. |
+| `ASSET_STORAGE_ACCESS_KEY` | Yes | Bucket-restricted B2 Key ID | Read/Write on `digiverse-staging-private-assets` only (no list-all-buckets permission required). |
+| `ASSET_STORAGE_SECRET_KEY` | Yes | Bucket-restricted B2 Application Key | Keep encrypted in platform secret store. |
+| `ASSET_STORAGE_USE_PATH_STYLE` | Yes | `true` | Path-style SigV4 addressing (`https://s3.eu-central-003.backblazeb2.com/<bucket>/<key>`). |
+| `ASSET_STORAGE_TIMEOUT_SECONDS` | No | `60` | Per-operation HTTP connect/read/write timeout. |
+| `IMAGE_STORAGE_BACKEND` | Conditional | `s3` (or `disabled` until provisioned) | Never falls back to `local` in production. |
+| `IMAGE_STORAGE_BUCKET` | Conditional | `digiverse-staging-images` | Separate private bucket; must differ from `ASSET_STORAGE_BUCKET`. |
+| `IMAGE_STORAGE_REGION` | Conditional | `eu-central-003` | Signed in AWS SigV4 requests. |
+| `IMAGE_STORAGE_ENDPOINT_URL` | Conditional | `https://s3.eu-central-003.backblazeb2.com` | Backblaze B2 S3-compatible regional endpoint. |
+| `IMAGE_STORAGE_ACCESS_KEY` | Conditional | Separate bucket-restricted B2 Key ID | Must differ from `ASSET_STORAGE_ACCESS_KEY`. |
+| `IMAGE_STORAGE_SECRET_KEY` | Conditional | Separate bucket-restricted B2 Application Key | Keep encrypted in platform secret store. |
+| `IMAGE_STORAGE_USE_PATH_STYLE` | Conditional | `true` | Path-style SigV4 addressing. |
+| `IMAGE_STORAGE_PREFIX` | No | `public-images` | Object key prefix inside the private images bucket; served via `/api/uploads/images/{filename}`. |
 | `MAX_ASSET_UPLOAD_BYTES` | No | `104857600` (100 MB) | Enforced both in headers and streamed chunk accounting. |
 | `ASSET_DOWNLOAD_CHUNK_BYTES` | No | `65536` (64 KB) | Streaming chunk size for authenticated download endpoint. |
 | `MAX_DOWNLOADS_PER_ORDER_ITEM` | No | `5` | Purchase download cap. |

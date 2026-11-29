@@ -316,6 +316,27 @@ class Settings(BaseSettings):
         return "misconfigured"
 
     @staticmethod
+    def _is_s3_placeholder_value(val: str) -> bool:
+        lowered = val.lower()
+        exact_example_values = {
+            "your_private_asset_bucket_name",
+            "your_public_image_bucket_name",
+            "your_bucket_name",
+            "your_access_key",
+            "your_secret_key",
+            "your_key_id",
+            "your_application_key",
+        }
+        return (
+            lowered in exact_example_values
+            or lowered.startswith("replace_with_")
+            or lowered.endswith("_placeholder")
+            or (lowered.startswith("your_") and lowered.endswith(("_here", "_example")))
+            or "your_account_id" in lowered
+            or "your-s3-compatible-endpoint" in lowered
+        )
+
+    @staticmethod
     def _validate_s3_config_issues(
         *,
         prefix: str,
@@ -337,21 +358,24 @@ class Settings(BaseSettings):
         placeholder_buckets = {"your_private_asset_bucket_name", "your_public_image_bucket_name"}
         if not bucket_val:
             issues.append(f"{prefix}_BUCKET must be configured when using s3 storage.")
-        elif bucket_val in placeholder_buckets:
+        elif bucket_val in placeholder_buckets or Settings._is_s3_placeholder_value(bucket_val):
             issues.append(f"{prefix}_BUCKET cannot use a placeholder value in production.")
 
         if not ak_val:
             issues.append(f"{prefix}_ACCESS_KEY must be configured when using s3 storage.")
-        elif ak_val == "your_s3_access_key_placeholder":
+        elif ak_val == "your_s3_access_key_placeholder" or Settings._is_s3_placeholder_value(ak_val):
             issues.append(f"{prefix}_ACCESS_KEY cannot use a placeholder value in production.")
 
         if not sk_val:
             issues.append(f"{prefix}_SECRET_KEY must be configured when using s3 storage.")
-        elif sk_val == "your_s3_secret_key_placeholder":
+        elif sk_val == "your_s3_secret_key_placeholder" or Settings._is_s3_placeholder_value(sk_val):
             issues.append(f"{prefix}_SECRET_KEY cannot use a placeholder value in production.")
 
         if ep_val:
-            if ep_val == "https://your-s3-compatible-endpoint.example.com":
+            if (
+                ep_val == "https://your-s3-compatible-endpoint.example.com"
+                or Settings._is_s3_placeholder_value(ep_val)
+            ):
                 issues.append(f"{prefix}_ENDPOINT_URL cannot use a placeholder value in production.")
             else:
                 parsed_ep = urlparse(ep_val)

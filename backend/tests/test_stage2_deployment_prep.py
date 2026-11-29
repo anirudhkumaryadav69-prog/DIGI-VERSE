@@ -691,22 +691,59 @@ def test_r2_endpoint_validation_and_aws_regional_s3_support():
 
 
 def test_render_blueprint_and_documented_vercel_cache_headers():
-    render_yaml = (REPO_ROOT / "render.production.yaml").read_text(encoding="utf-8")
-    assert "--workers 1" in render_yaml
-    assert "--workers 2" not in render_yaml
+    import yaml
+
+    render_text = (REPO_ROOT / "render.production.yaml").read_text(encoding="utf-8")
+    assert "--workers 1" in render_text
+    assert "--workers 2" not in render_text
     for env_key in (
         "ASSET_STORAGE_BUCKET",
+        "ASSET_STORAGE_REGION",
         "ASSET_STORAGE_ENDPOINT_URL",
         "ASSET_STORAGE_ACCESS_KEY",
         "ASSET_STORAGE_SECRET_KEY",
+        "ASSET_STORAGE_USE_PATH_STYLE",
+        "ASSET_STORAGE_TIMEOUT_SECONDS",
         "IMAGE_STORAGE_BUCKET",
         "IMAGE_STORAGE_REGION",
         "IMAGE_STORAGE_ENDPOINT_URL",
         "IMAGE_STORAGE_ACCESS_KEY",
         "IMAGE_STORAGE_SECRET_KEY",
+        "IMAGE_STORAGE_USE_PATH_STYLE",
         "IMAGE_STORAGE_PREFIX",
     ):
-        assert env_key in render_yaml
+        assert env_key in render_text
+
+    blueprint = yaml.safe_load(render_text)
+    api_service = next(svc for svc in blueprint["services"] if svc["name"] == "digiverse-api")
+    env_map = {item["key"]: item for item in api_service["envVars"]}
+
+    # Optional/external capability flags remain safely disabled until live cutover
+    assert env_map["ASSET_STORAGE_BACKEND"]["value"] == "disabled"
+    assert env_map["IMAGE_STORAGE_BACKEND"]["value"] == "disabled"
+    assert env_map["PAYMENTS_ENABLED"]["value"] == "False"
+    assert env_map["PAYMENT_PROVIDER"]["value"] == "disabled"
+    assert env_map["EMAIL_ENABLED"]["value"] == "False"
+    assert env_map["OTP_DELIVERY_PROVIDER"]["value"] == "disabled"
+    assert env_map["ENABLE_DEV_OTP"]["value"] == "False"
+    assert env_map["WHATSAPP_OTP_ENABLED"]["value"] == "False"
+
+    # Explicit Backblaze B2 non-secret settings and sync:false secret keys
+    assert env_map["ASSET_STORAGE_BUCKET"]["value"] == "digiverse-prod-private-assets"
+    assert env_map["ASSET_STORAGE_REGION"]["value"] == "eu-central-003"
+    assert env_map["ASSET_STORAGE_ENDPOINT_URL"]["value"] == "https://s3.eu-central-003.backblazeb2.com"
+    assert env_map["ASSET_STORAGE_USE_PATH_STYLE"]["value"] == "true"
+    assert env_map["ASSET_STORAGE_TIMEOUT_SECONDS"]["value"] == "60"
+    assert env_map["ASSET_STORAGE_ACCESS_KEY"].get("sync") is False
+    assert env_map["ASSET_STORAGE_SECRET_KEY"].get("sync") is False
+
+    assert env_map["IMAGE_STORAGE_BUCKET"]["value"] == "digiverse-prod-images"
+    assert env_map["IMAGE_STORAGE_REGION"]["value"] == "eu-central-003"
+    assert env_map["IMAGE_STORAGE_ENDPOINT_URL"]["value"] == "https://s3.eu-central-003.backblazeb2.com"
+    assert env_map["IMAGE_STORAGE_USE_PATH_STYLE"]["value"] == "true"
+    assert env_map["IMAGE_STORAGE_PREFIX"]["value"] == "public-images"
+    assert env_map["IMAGE_STORAGE_ACCESS_KEY"].get("sync") is False
+    assert env_map["IMAGE_STORAGE_SECRET_KEY"].get("sync") is False
 
     prep_doc = (REPO_ROOT / "docs" / "deployment" / "PRODUCTION_DEPLOYMENT_PREP.md").read_text(encoding="utf-8")
     m = re.search(r"```json\s*(\{.*?\})\s*```", prep_doc, re.DOTALL)
@@ -726,6 +763,184 @@ def test_render_blueprint_and_documented_vercel_cache_headers():
     rewrites = doc_vercel["rewrites"]
     assert rewrites[0]["source"] == "/api/:path*"
     assert rewrites[1]["source"] == "/((?!api(?:/|$)).*)"
+
+
+def test_backblaze_b2_production_readiness_and_mocked_operations():
+    import hashlib
+
+    s_b2 = _make_settings(
+        **_minimal_prod_kwargs(
+            ASSET_STORAGE_BACKEND="s3",
+            ASSET_STORAGE_BUCKET="digiverse-prod-private-assets",
+            ASSET_STORAGE_REGION="eu-central-003",
+            ASSET_STORAGE_ENDPOINT_URL="https://s3.eu-central-003.backblazeb2.com",
+            ASSET_STORAGE_ACCESS_KEY="b2_assets_key_id_sample_001",
+            ASSET_STORAGE_SECRET_KEY="b2_assets_app_key_sample_001",
+            ASSET_STORAGE_USE_PATH_STYLE=True,
+            ASSET_STORAGE_TIMEOUT_SECONDS=60,
+            IMAGE_STORAGE_BACKEND="s3",
+            IMAGE_STORAGE_BUCKET="digiverse-prod-images",
+            IMAGE_STORAGE_REGION="eu-central-003",
+            IMAGE_STORAGE_ENDPOINT_URL="https://s3.eu-central-003.backblazeb2.com",
+            IMAGE_STORAGE_ACCESS_KEY="b2_images_key_id_sample_002",
+            IMAGE_STORAGE_SECRET_KEY="b2_images_app_key_sample_002",
+            IMAGE_STORAGE_USE_PATH_STYLE=True,
+            IMAGE_STORAGE_PREFIX="public-images",
+        )
+    )
+    assert s_b2.validate_production_readiness() == []
+    assert s_b2.get_asset_storage_state() == "s3"
+    assert s_b2.get_image_storage_state() == "s3"
+
+    store: dict[str, tuple[bytes, str]] = {}
+    captured: list[dict[str, object]] = []
+
+    def _b2_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "method": request.method,
+                "url": str(request.url),
+                "path": request.url.path,
+                "host": request.headers.get("host", ""),
+                "auth": request.headers.get("authorization", ""),
+                "content_length": request.headers.get("content-length"),
+                "transfer_encoding": request.headers.get("transfer-encoding"),
+                "has_acl": "x-amz-acl" in {k.lower() for k in request.headers.keys()},
+            }
+        )
+        if request.method == "PUT":
+            store[request.url.path] = (request.read(), request.headers.get("content-type", "application/octet-stream"))
+            return httpx.Response(200, headers={"ETag": '"b2-etag-1"'})
+        if request.method == "HEAD":
+            if request.url.path not in store:
+                return httpx.Response(404)
+            body, ctype = store[request.url.path]
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(len(body)), "Content-Type": ctype, "ETag": '"b2-etag-1"'},
+            )
+        if request.method == "GET":
+            if request.url.path not in store:
+                return httpx.Response(404)
+            body, ctype = store[request.url.path]
+            return httpx.Response(
+                200,
+                content=body,
+                headers={"Content-Length": str(len(body)), "Content-Type": ctype},
+            )
+        if request.method == "DELETE":
+            existed = request.url.path in store
+            store.pop(request.url.path, None)
+            return httpx.Response(204 if existed else 404)
+        return httpx.Response(405)
+
+    transport = httpx.MockTransport(_b2_handler)
+    priv = S3PrivateAssetStorageProvider(
+        bucket="digiverse-prod-private-assets",
+        region="eu-central-003",
+        endpoint_url="https://s3.eu-central-003.backblazeb2.com",
+        access_key="b2_assets_key_id_sample_001",
+        secret_key="b2_assets_app_key_sample_001",
+        use_path_style=True,
+        timeout_seconds=60,
+        transport=transport,
+    )
+    payload = b"%PDF-1.4\nhello backblaze b2"
+    sha = hashlib.sha256(payload).hexdigest()
+    key = "products/00000000-0000-0000-0000-000000000001/asset.pdf"
+    meta = priv.save(io.BytesIO(payload), key, "application/pdf", len(payload), sha256_hex=sha)
+    assert meta.size_bytes == len(payload)
+    assert priv.exists(key) is True
+    assert priv.get_metadata(key).size_bytes == len(payload)
+    assert b"".join(priv.open(key).iter_chunks()) == payload
+    priv.delete(key)
+    assert priv.exists(key) is False
+
+    priv_requests = list(captured)
+    assert [r["method"] for r in priv_requests] == ["PUT", "HEAD", "HEAD", "GET", "DELETE", "HEAD"]
+    for req in priv_requests:
+        assert str(req["url"]) == f"https://s3.eu-central-003.backblazeb2.com/digiverse-prod-private-assets/{key}"
+        assert req["host"] == "s3.eu-central-003.backblazeb2.com"
+        assert str(req["auth"]).startswith("AWS4-HMAC-SHA256 Credential=b2_assets_key_id_sample_001/")
+        assert "/eu-central-003/s3/aws4_request" in str(req["auth"])
+        assert req["has_acl"] is False
+    assert priv_requests[0]["content_length"] == str(len(payload))
+    assert priv_requests[0]["transfer_encoding"] is None
+
+    img = S3ImageStorageProvider(
+        bucket="digiverse-prod-images",
+        region="eu-central-003",
+        endpoint_url="https://s3.eu-central-003.backblazeb2.com",
+        access_key="b2_images_key_id_sample_002",
+        secret_key="b2_images_app_key_sample_002",
+        use_path_style=True,
+        prefix="public-images",
+        transport=transport,
+    )
+    assert img.bucket != priv.bucket
+    upload = UploadFile(file=io.BytesIO(PNG_MAGIC_BYTES), filename="cover.png", headers={"content-type": "image/png"})
+    url = img.save_image(upload)
+    fname = url.rsplit("/", 1)[-1]
+    assert b"".join(img.open_image(fname).iter_chunks()) == PNG_MAGIC_BYTES
+    assert img.delete_image(url) is True
+    assert img.delete_image(url) is False
+    with pytest.raises(HTTPException) as exc_deleted_img:
+        img.open_image(fname)
+    assert exc_deleted_img.value.status_code == 404
+
+    img_requests = captured[len(priv_requests):]
+    assert [r["method"] for r in img_requests] == ["PUT", "GET", "DELETE", "DELETE", "GET"]
+    for req in img_requests:
+        assert str(req["url"]) == f"https://s3.eu-central-003.backblazeb2.com/digiverse-prod-images/public-images/{fname}"
+        assert req["host"] == "s3.eu-central-003.backblazeb2.com"
+        assert str(req["auth"]).startswith("AWS4-HMAC-SHA256 Credential=b2_images_key_id_sample_002/")
+        assert "/eu-central-003/s3/aws4_request" in str(req["auth"])
+        assert req["has_acl"] is False
+    assert img_requests[0]["content_length"] == str(len(PNG_MAGIC_BYTES))
+    assert img_requests[0]["transfer_encoding"] is None
+
+
+def test_staging_render_yaml_blueprint_backblaze_b2_consistency():
+    import yaml
+
+    staging_text = (REPO_ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "digiverse-prod-private-assets" not in staging_text
+    assert "digiverse-prod-images" not in staging_text
+
+    blueprint = yaml.safe_load(staging_text)
+    db_names = [db_cfg["name"] for db_cfg in blueprint["databases"]]
+    assert db_names == ["digiverse-staging-db"]
+
+    service_names = [svc["name"] for svc in blueprint["services"]]
+    assert service_names == [
+        "digiverse-staging-api",
+        "digiverse-staging-worker",
+        "digiverse-staging-frontend",
+    ]
+
+    api_service = next(svc for svc in blueprint["services"] if svc["name"] == "digiverse-staging-api")
+    env_map = {item["key"]: item for item in api_service["envVars"]}
+
+    assert env_map["ENVIRONMENT"]["value"] == "staging"
+    assert env_map["PAYMENT_PROVIDER"]["value"] == "razorpay"
+    assert env_map["ASSET_STORAGE_BACKEND"]["value"] == "s3"
+    assert env_map["IMAGE_STORAGE_BACKEND"]["value"] == "disabled"
+
+    assert env_map["ASSET_STORAGE_BUCKET"].get("sync") is False
+    assert env_map["ASSET_STORAGE_REGION"]["value"] == "eu-central-003"
+    assert env_map["ASSET_STORAGE_ENDPOINT_URL"]["value"] == "https://s3.eu-central-003.backblazeb2.com"
+    assert env_map["ASSET_STORAGE_ACCESS_KEY"].get("sync") is False
+    assert env_map["ASSET_STORAGE_SECRET_KEY"].get("sync") is False
+    assert env_map["ASSET_STORAGE_USE_PATH_STYLE"]["value"] == "true"
+    assert env_map["ASSET_STORAGE_TIMEOUT_SECONDS"]["value"] == "60"
+
+    assert env_map["IMAGE_STORAGE_BUCKET"].get("sync") is False
+    assert env_map["IMAGE_STORAGE_REGION"]["value"] == "eu-central-003"
+    assert env_map["IMAGE_STORAGE_ENDPOINT_URL"]["value"] == "https://s3.eu-central-003.backblazeb2.com"
+    assert env_map["IMAGE_STORAGE_ACCESS_KEY"].get("sync") is False
+    assert env_map["IMAGE_STORAGE_SECRET_KEY"].get("sync") is False
+    assert env_map["IMAGE_STORAGE_USE_PATH_STYLE"]["value"] == "true"
+    assert env_map["IMAGE_STORAGE_PREFIX"]["value"] == "public-images"
 
 
 def test_r2_credential_separation_rejects_identical_explicit_access_keys():

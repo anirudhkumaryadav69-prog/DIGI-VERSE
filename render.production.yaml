@@ -78,27 +78,33 @@ services:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
-      # Cloudflare R2 / S3 storage (separate buckets AND separate bucket-restricted API tokens)
+      # Backblaze B2 / S3-compatible private storage (separate buckets AND separate bucket-restricted application keys)
       - key: ASSET_STORAGE_BUCKET
-        sync: false
+        value: digiverse-prod-private-assets
       - key: ASSET_STORAGE_REGION
-        value: auto
+        value: eu-central-003
       - key: ASSET_STORAGE_ENDPOINT_URL
-        sync: false
+        value: https://s3.eu-central-003.backblazeb2.com
       - key: ASSET_STORAGE_ACCESS_KEY
         sync: false
       - key: ASSET_STORAGE_SECRET_KEY
         sync: false
+      - key: ASSET_STORAGE_USE_PATH_STYLE
+        value: "true"
+      - key: ASSET_STORAGE_TIMEOUT_SECONDS
+        value: "60"
       - key: IMAGE_STORAGE_BUCKET
-        sync: false
+        value: digiverse-prod-images
       - key: IMAGE_STORAGE_REGION
-        value: auto
+        value: eu-central-003
       - key: IMAGE_STORAGE_ENDPOINT_URL
-        sync: false
+        value: https://s3.eu-central-003.backblazeb2.com
       - key: IMAGE_STORAGE_ACCESS_KEY
         sync: false
       - key: IMAGE_STORAGE_SECRET_KEY
         sync: false
+      - key: IMAGE_STORAGE_USE_PATH_STYLE
+        value: "true"
       - key: IMAGE_STORAGE_PREFIX
         value: public-images
       # Resend email (required only when EMAIL_ENABLED=True)

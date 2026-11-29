@@ -60,12 +60,34 @@ services:
         sync: false
       - key: ASSET_STORAGE_BUCKET
         sync: false
+      - key: ASSET_STORAGE_REGION
+        value: eu-central-003
       - key: ASSET_STORAGE_ENDPOINT_URL
-        sync: false
+        value: https://s3.eu-central-003.backblazeb2.com
       - key: ASSET_STORAGE_ACCESS_KEY
         sync: false
       - key: ASSET_STORAGE_SECRET_KEY
         sync: false
+      - key: ASSET_STORAGE_USE_PATH_STYLE
+        value: "true"
+      - key: ASSET_STORAGE_TIMEOUT_SECONDS
+        value: "60"
+      - key: IMAGE_STORAGE_BACKEND
+        value: disabled
+      - key: IMAGE_STORAGE_BUCKET
+        sync: false
+      - key: IMAGE_STORAGE_REGION
+        value: eu-central-003
+      - key: IMAGE_STORAGE_ENDPOINT_URL
+        value: https://s3.eu-central-003.backblazeb2.com
+      - key: IMAGE_STORAGE_ACCESS_KEY
+        sync: false
+      - key: IMAGE_STORAGE_SECRET_KEY
+        sync: false
+      - key: IMAGE_STORAGE_USE_PATH_STYLE
+        value: "true"
+      - key: IMAGE_STORAGE_PREFIX
+        value: public-images
 
   - type: worker
     name: digiverse-staging-worker

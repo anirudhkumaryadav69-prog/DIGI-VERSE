@@ -6,21 +6,31 @@
 
 ---
 
-## 1. Private Object Storage (Cloudflare R2 or AWS S3)
+## 1. Private Object Storage (Backblaze B2 S3-Compatible API)
 
 DIGI-VERSE uses pure-Python AWS Signature Version 4 over HTTPS (`S3PrivateAssetStorageProvider` in [asset_storage_service.py](file:///d:/PROJECTS/DIGI%20VERSE/backend/app/services/asset_storage_service.py)) with no `boto3` dependency required.
 
 ### Setup Steps
-1. Create a **private** bucket dedicated to staging: `digiverse-staging-private-assets`.
-2. **Block all public access** (enable AWS Block Public Access / disable R2 public dev URL and custom bucket domains). Assets are streamed strictly through authenticated FastAPI downloads (`GET /api/orders/downloads/{token}`) rather than exposed bucket URLs.
-3. Create a least-privilege API token / IAM user scoped exclusively to `digiverse-staging-private-assets` (`products/*` object `PutObject`, `GetObject`, `HeadObject`, `DeleteObject`).
-4. Configure staging environment variables:
+1. Create two **private** buckets with encryption enabled (Object Lock disabled):
+   - Private digital assets bucket (e.g., `digiverse-staging-private-assets` / `digiverse-prod-private-assets`).
+   - Product & branding images bucket (e.g., `digiverse-staging-images` / `digiverse-prod-images`).
+2. **Keep all public access disabled**. Private digital assets are streamed strictly through authenticated FastAPI downloads (`GET /api/downloads/{download_id}/file?token=...`), and images are streamed through the backend endpoint `GET /api/uploads/images/{filename}` rather than direct bucket URLs.
+3. Create **two separate bucket-restricted Backblaze B2 Application Keys** (Read & Write, scoped to the respective bucket only, with no permission to list all bucket names).
+4. Configure environment variables:
    - `ASSET_STORAGE_BACKEND=s3`
    - `ASSET_STORAGE_BUCKET=digiverse-staging-private-assets`
-   - `ASSET_STORAGE_REGION=auto` (for R2) or bucket region (`ap-south-1` for AWS S3)
-   - `ASSET_STORAGE_ENDPOINT_URL=https://<account_id>.r2.cloudflarestorage.com` (omit/blank for standard AWS S3)
-   - `ASSET_STORAGE_USE_PATH_STYLE=True` (for R2/MinIO; `False` for AWS S3)
-5. Run the storage probe check:
+   - `ASSET_STORAGE_REGION=eu-central-003`
+   - `ASSET_STORAGE_ENDPOINT_URL=https://s3.eu-central-003.backblazeb2.com`
+   - `ASSET_STORAGE_USE_PATH_STYLE=true`
+   - `ASSET_STORAGE_TIMEOUT_SECONDS=60`
+   - `IMAGE_STORAGE_BACKEND=s3`
+   - `IMAGE_STORAGE_BUCKET=digiverse-staging-images`
+   - `IMAGE_STORAGE_REGION=eu-central-003`
+   - `IMAGE_STORAGE_ENDPOINT_URL=https://s3.eu-central-003.backblazeb2.com`
+   - `IMAGE_STORAGE_USE_PATH_STYLE=true`
+   - `IMAGE_STORAGE_PREFIX=public-images`
+5. **Lifecycle & Cost Note**: When a bucket uses `Keep all versions`, S3 `DeleteObject` creates a hide marker and retains prior/hidden versions indefinitely (continuing to consume billable storage). Plan a noncurrent-version lifecycle expiration rule on B2 once validated.
+6. Run the storage probe check:
    ```bash
    python backend/scripts/verify_staging_readiness.py --check-storage
    ```

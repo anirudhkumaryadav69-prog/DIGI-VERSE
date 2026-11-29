@@ -156,6 +156,46 @@ def test_production_readiness_s3_storage_and_placeholders():
     assert any("ASSET_STORAGE_SECRET_KEY" in i for i in issues)
     assert any("ASSET_STORAGE_ENDPOINT_URL" in i for i in issues)
 
+    s_b2_placeholders = _make_prod_settings(
+        ASSET_STORAGE_BUCKET="REPLACE_WITH_B2_ASSETS_BUCKET",
+        ASSET_STORAGE_REGION="eu-central-003",
+        ASSET_STORAGE_ENDPOINT_URL="https://YOUR_ACCOUNT_ID.r2.cloudflarestorage.com",
+        ASSET_STORAGE_ACCESS_KEY="REPLACE_WITH_B2_ASSETS_KEY_ID",
+        ASSET_STORAGE_SECRET_KEY="replace_with_b2_assets_application_key",
+        IMAGE_STORAGE_BUCKET="your_bucket_name",
+        IMAGE_STORAGE_REGION="eu-central-003",
+        IMAGE_STORAGE_ENDPOINT_URL="https://s3.eu-central-003.backblazeb2.com",
+        IMAGE_STORAGE_ACCESS_KEY="your_b2_key_here",
+        IMAGE_STORAGE_SECRET_KEY="REPLACE_WITH_B2_IMAGES_APPLICATION_KEY",
+    )
+    b2_issues = s_b2_placeholders.validate_production_readiness()
+    assert any("ASSET_STORAGE_BUCKET" in i for i in b2_issues)
+    assert any("ASSET_STORAGE_ENDPOINT_URL" in i for i in b2_issues)
+    assert any("ASSET_STORAGE_ACCESS_KEY" in i for i in b2_issues)
+    assert any("ASSET_STORAGE_SECRET_KEY" in i for i in b2_issues)
+    assert any("IMAGE_STORAGE_BUCKET" in i for i in b2_issues)
+    assert any("IMAGE_STORAGE_ACCESS_KEY" in i for i in b2_issues)
+    assert any("IMAGE_STORAGE_SECRET_KEY" in i for i in b2_issues)
+    assert s_b2_placeholders.get_asset_storage_state() == "misconfigured"
+    assert s_b2_placeholders.get_image_storage_state() == "misconfigured"
+
+    # Legitimate bucket names or credentials that happen to start with 'your_' are NOT rejected
+    s_legit_your_prefix = _make_prod_settings(
+        ASSET_STORAGE_BUCKET="your_brand_private_assets",
+        ASSET_STORAGE_REGION="eu-central-003",
+        ASSET_STORAGE_ENDPOINT_URL="https://s3.eu-central-003.backblazeb2.com",
+        ASSET_STORAGE_ACCESS_KEY="your_live_assets_key_id_001",
+        ASSET_STORAGE_SECRET_KEY="your_live_assets_secret_001",
+        IMAGE_STORAGE_BUCKET="your_brand_public_images",
+        IMAGE_STORAGE_REGION="eu-central-003",
+        IMAGE_STORAGE_ENDPOINT_URL="https://s3.eu-central-003.backblazeb2.com",
+        IMAGE_STORAGE_ACCESS_KEY="your_live_images_key_id_002",
+        IMAGE_STORAGE_SECRET_KEY="your_live_images_secret_002",
+    )
+    assert s_legit_your_prefix.validate_production_readiness() == []
+    assert s_legit_your_prefix.get_asset_storage_state() == "s3"
+    assert s_legit_your_prefix.get_image_storage_state() == "s3"
+
 
 def test_production_readiness_razorpay_live_credentials_and_webhook_secret():
     s_test_key = _make_prod_settings(RAZORPAY_KEY_ID="rzp_test_123456")
